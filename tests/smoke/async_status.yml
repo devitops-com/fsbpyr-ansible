@@ -1,0 +1,23 @@
+- name: An async task started with poll 0 and checked with async_status
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Start it in the background
+      ansible.builtin.command:
+        cmd: sleep 2
+      async: 30
+      poll: 0
+      register: smoke_started
+
+    - name: Wait for it
+      ansible.builtin.async_status:
+        jid: "{{ smoke_started.ansible_job_id }}"
+      register: smoke_job
+      until: smoke_job is finished
+      retries: 30
+      delay: 1
+
+    - name: Check its result
+      ansible.builtin.assert:
+        that:
+          - smoke_job.rc == 0

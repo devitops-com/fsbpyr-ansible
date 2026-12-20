@@ -1,0 +1,106 @@
+- name: Ordinary tasks on localhost
+  hosts: localhost
+  gather_facts: true
+  vars:
+    smoke_items: [one, two, three]
+  tasks:
+    - name: Create a temporary directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: smoke-tasks.
+      register: smoke_tmp
+
+    - name: Work in it and remove it
+      block:
+        - name: Make a subdirectory
+          ansible.builtin.file:
+            path: "{{ smoke_tmp.path }}/sub"
+            state: directory
+            mode: "0755"
+
+        - name: Write a file with copy
+          ansible.builtin.copy:
+            content: "first line\n"
+            dest: "{{ smoke_tmp.path }}/sub/copied.txt"
+            mode: "0644"
+          register: smoke_copied
+          notify: Mark the handler
+
+        - name: Render a template
+          ansible.builtin.template:
+            src: smoke.j2
+            dest: "{{ smoke_tmp.path }}/rendered.txt"
+            mode: "0644"
+
+        - name: Add a line
+          ansible.builtin.lineinfile:
+            path: "{{ smoke_tmp.path }}/sub/copied.txt"
+            line: second line
+
+        - name: Stat the file
+          ansible.builtin.stat:
+            path: "{{ smoke_tmp.path }}/sub/copied.txt"
+          register: smoke_stat
+
+        - name: Read it with command
+          ansible.builtin.command:
+            cmd: cat {{ smoke_tmp.path }}/sub/copied.txt
+          register: smoke_cat
+          changed_when: false
+
+        - name: Count its lines with shell
+          ansible.builtin.shell:
+            cmd: wc -l < {{ smoke_tmp.path }}/sub/copied.txt
+          register: smoke_lines
+          changed_when: false
+
+        - name: Touch one file per item
+          ansible.builtin.file:
+            path: "{{ smoke_tmp.path }}/{{ item }}.txt"
+            state: touch
+            mode: "0644"
+          loop: "{{ smoke_items }}"
+          register: smoke_touched
+
+        - name: Skipped by when
+          ansible.builtin.command:
+            cmd: "false"
+          when: ansible_facts['system'] != 'Linux'
+          register: smoke_skipped
+
+        - name: Fail and rescue
+          block:
+            - name: Fail on purpose
+              ansible.builtin.command:
+                cmd: "false"
+          rescue:
+            - name: Record the rescue
+              ansible.builtin.set_fact:
+                smoke_rescued: true
+
+        - name: Run the handler now
+          ansible.builtin.meta: flush_handlers
+
+        - name: Check the results
+          ansible.builtin.assert:
+            that:
+              - smoke_copied is changed
+              - smoke_stat.stat.exists
+              - smoke_stat.stat.size > 0
+              - smoke_cat.stdout_lines == ['first line', 'second line']
+              - smoke_lines.stdout | trim == '2'
+              - smoke_touched.results | length == 3
+              - smoke_skipped is skipped
+              - smoke_rescued | default(false)
+              - smoke_handler_ran | default(false)
+              - lookup('ansible.builtin.file', smoke_tmp.path ~ '/rendered.txt') == 'host=localhost items=one,two,three'
+      always:
+        - name: Remove the temporary directory
+          ansible.builtin.file:
+            path: "{{ smoke_tmp.path }}"
+            state: absent
+
+  handlers:
+    - name: Mark the handler
+      ansible.builtin.set_fact:
+        smoke_handler_ran: true

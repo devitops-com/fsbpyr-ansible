@@ -1,0 +1,16 @@
+- name: An async task that is polled
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Sleep in the background, polled
+      ansible.builtin.command:
+        cmd: sleep 2
+      async: 30
+      poll: 1
+      register: smoke_polled
+
+    - name: Check the polled result
+      ansible.builtin.assert:
+        that:
+          - smoke_polled is finished
+          - smoke_polled.rc == 0
