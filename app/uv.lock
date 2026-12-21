@@ -266,9 +266,13 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ansible-core" },
+    { name = "requests" },
+]
+
+[package.optional-dependencies]
+collections = [
     { name = "jsonschema" },
     { name = "netaddr" },
-    { name = "requests" },
     { name = "textfsm" },
     { name = "ttp" },
     { name = "xmltodict" },
@@ -277,13 +281,14 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ansible-core", specifier = "==2.22.1" },
-    { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "netaddr", specifier = ">=0.10.1" },
+    { name = "jsonschema", marker = "extra == 'collections'" },
+    { name = "netaddr", marker = "extra == 'collections'", specifier = ">=0.10.1" },
     { name = "requests", specifier = ">=2.34.2" },
-    { name = "textfsm", specifier = ">=2.1.2" },
-    { name = "ttp", specifier = ">=0.10.1" },
-    { name = "xmltodict", specifier = ">=1.1.1" },
+    { name = "textfsm", marker = "extra == 'collections'" },
+    { name = "ttp", marker = "extra == 'collections'" },
+    { name = "xmltodict", marker = "extra == 'collections'" },
 ]
+provides-extras = ["collections"]
 
 [[package]]
 name = "idna"

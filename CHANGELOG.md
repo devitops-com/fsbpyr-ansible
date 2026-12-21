@@ -52,11 +52,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   need the Docker SDK for Python, which is not inside.
 - `collections.yml` lists the packed collections. `make build` fetches them
   from Ansible Galaxy when the file or `app/uv.lock` changes.
-- `add_collection.py --name NAMESPACE.COLLECTION [--version X.Y.Z]` adds a
-  collection to `collections.yml`, pinned at the newest release or at the
-  version given, with the collections it requires. It adds the Python
-  libraries of its `requirements.txt` to `app/pyproject.toml` and
-  `app/uv.lock`, adds an entry here and runs `make smoke`. It does not commit.
+- `collection.py add|update|remove NAME [--version X.Y.Z] [--dry-run]` adds
+  a collection to `collections.yml`, pins a listed one at another release or
+  removes one, with the collections that it requires or that nothing
+  requires any more. It pins the version given or the newest, and the other
+  pins do not move. It shows the changes to `collections.yml` and
+  `app/pyproject.toml` and asks; after the answer `y` it runs `uv lock`,
+  shows the changes to `app/uv.lock` and the entries here, writes the four
+  files and runs `make smoke`. It does not commit. `make collection-add`,
+  `make collection-update` and `make collection-remove` start it with
+  `NAME`, `VERSION` and `DRY_RUN`.
+- The Python libraries of the `requirements.txt` of the packed collections
+  are the extra `collections` of `app/pyproject.toml`, which `collection.py`
+  writes anew on every run and fsbpyr packs. `dependencies` holds
+  ansible-core and the libraries added by hand.
 - `make smoke` builds the executable and runs the checks of `tests/smoke.sh`
   on localhost, one of them for each collection that `collections.yml` lists.
   It prints one line per check and last `N of M checks passed`, writes the
@@ -80,9 +89,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `make lint` checks the Python files with ruff and ty and the shell scripts
   of `tests/` with shellcheck, together with the files they source, at the
   versions the Makefile pins. uvx fetches them from PyPI at their first use.
-- `make pytest` runs the tests of `tests/lib.sh` and `tests/expected.py` with
-  pytest, at the version the Makefile pins. `make check` runs `make lint`,
-  `make pytest` and `make smoke`.
+- `make pytest` runs the tests of `tests/lib.sh`, `tests/expected.py`,
+  `collection_text.py` and `collection.py` with pytest, at the version the
+  Makefile pins. `make check` runs `make lint`, `make pytest` and
+  `make smoke`.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.

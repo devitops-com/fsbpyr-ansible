@@ -2,6 +2,9 @@
 # Makefile makes on the Python of app/.python-version; ty takes the Python version from it.
 [environment]
 python = "build/galaxy/venv"
+# collection.py is a script with inline metadata, which ty checks in an environment of its own;
+# it imports collection_text.py from beside it, as Python does for a script
+extra-paths = ["."]
 
 # pytest is not in that venv: "make pytest" runs the tests with a pytest that uvx fetches.
 [[overrides]]

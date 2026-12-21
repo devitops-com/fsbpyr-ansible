@@ -34,7 +34,14 @@ make pytest                         # run the tests of tests/ with pytest
 make check                          # lint, pytest and smoke, before a commit
 make clean                          # remove build/, dist/ and the fetched collections
 make build FSBPYR=/path/to/fsbpyr   # use another fsbpyr than the one on PATH
+make collection-add NAME=ansible.netcommon      # add a collection to collections.yml
+make collection-update NAME=community.general   # pin it at its newest release
+make collection-remove NAME=ansible.netcommon   # remove it
 ```
+
+The last three start `collection.py`, and take `VERSION=X.Y.Z` and
+`DRY_RUN=1` for its `--version` and `--dry-run`; see
+[Adding, updating and removing a collection](#adding-updating-and-removing-a-collection).
 
 `make build` writes `dist/fsbpyr-ansible` (50.8 MB with the first five
 collections, see [Collections](#collections)) and the links
@@ -262,9 +269,11 @@ own `main()`.
 Inside: ansible-core 2.22.1, its locked dependencies (cffi 2.1.1, cryptography
 51.0.1, jinja2 3.1.6, markupsafe 3.0.4, packaging 26.4, pycparser 3.12, pyyaml
 6.0.5, resolvelib 1.2.1), CPython 3.14.11, the small package in `app/`, the
-collections of the next section and the Python libraries `app/pyproject.toml`
-adds for them. `fsbpyr inspect dist/fsbpyr-ansible` shows
-what a given file contains and the commit it was built from.
+collections of the next section and the Python libraries of the extra
+`collections` of `app/pyproject.toml`, which their `requirements.txt` name
+(see [Python libraries](#python-libraries)), with what those require.
+`fsbpyr inspect dist/fsbpyr-ansible` shows what a given file contains and the
+commit it was built from.
 
 For community.docker, `app/pyproject.toml` adds requests 2.34.2, which
 brought into `app/uv.lock` what it requires: certifi 2026.11.20,
@@ -326,66 +335,236 @@ build machine, where no daemon runs, both stopped at the connection:
 aborted.', FileNotFoundError(2, 'No such file or directory'))`. They have not
 been run against a daemon.
 
-### Adding a collection
+### Adding, updating and removing a collection
 
 ```sh
-./add_collection.py --name ansible.utils                  # its newest release
-./add_collection.py --name ansible.utils --version 6.1.0  # that release
+./collection.py add ansible.netcommon                      # its newest release
+./collection.py add ansible.netcommon --version 8.8.1      # that release
+./collection.py update community.general                   # to the newest
+./collection.py update community.general --version 14.0.0  # to that release
+./collection.py remove ansible.netcommon
+./collection.py remove ansible.netcommon --dry-run         # a dry run
 ```
+
+`make collection-add NAME=ansible.netcommon VERSION=8.8.1 DRY_RUN=1`, and so
+`make collection-update` and `make collection-remove`, start the script with
+those arguments. `VERSION` and `DRY_RUN` may be left out; any `DRY_RUN` but
+an empty one makes a dry run, and `VERSION` with `collection-remove` is a
+usage error. The three variables are not in the environment of the tools
+that the script starts.
 
 The script is Python, started through `uv run --script`: uv runs it on an
 installed Python 3.14 or later, downloading none, with the libraries packaging
-and PyYAML from PyPI in an environment of its own. It needs what the build
-needs, uv included, and access to Ansible Galaxy and PyPI. In this order, it:
+and PyYAML from PyPI in an environment of its own. It works on the files of
+its own directory, from whatever directory it is started, and imports
+`collection_text.py` from there. It needs what the build needs, uv included,
+and access to Ansible Galaxy, and to PyPI after the answer. In this order, it:
 
-1. Refuses a name that is not of the form `namespace.collection`, a version
-   that is no semantic version such as `6.1.0` or `7.0.0-beta.1`, and a
-   collection that `collections.yml` already lists.
-2. Resolves the collection together with those that `collections.yml` lists,
-   with the `ansible-galaxy` of the locked ansible-core, into a temporary
-   directory. As in the build, nothing is written to `~/.ansible`.
-3. Appends the collection to `collections.yml`, pinned at the version it
-   resolved to, then each collection it requires that the file does not list
-   yet, pinned too, with a comment that names the collection requiring it.
-4. Adds to `app/pyproject.toml` and `app/uv.lock`, with `uv add`, the Python
-   libraries of the `requirements.txt` at the root of each collection it
-   appended.
-5. Adds one entry per appended collection to `CHANGELOG.md`, at the end of
-   `### Added` under `## [Unreleased]`.
-6. Runs `make smoke`.
+1. Refuses, with status 2, a name that is not of the form
+   `namespace.collection` and a version that is no semantic version such as
+   `6.1.0` or `7.0.0-beta.1`.
+2. Reads `collections.yml`, `app/pyproject.toml`, `app/uv.lock` and
+   `CHANGELOG.md`, and stops with one line and status 1, before any tool
+   runs, when `collections.yml` or the extra `collections` is not in the form
+   it edits (see [Editing collections.yml by hand](#editing-collectionsyml-by-hand)
+   and [Python libraries](#python-libraries)), when `CHANGELOG.md` has no
+   `## [Unreleased]`, on `add` of a collection that `collections.yml` lists,
+   and on `update` or `remove` of one that it does not list. `update` with
+   the version that the file pins ends here with `Nothing to change:
+   collections.yml pins NAME VERSION.` and status 0.
+3. Makes the venv of the `ansible-galaxy` of the locked ansible-core, as the
+   build does.
+4. For `add` and `update` without `--version`, fetches the collection alone,
+   to learn its newest release. An `update` that finds the release pinned
+   ends here with `Nothing to change: NAME VERSION is the newest release.`
+   and status 0.
+5. Resolves, with that `ansible-galaxy` and into a temporary directory,
+   `collections.yml` with the collection at that version, added at the end or
+   in its place; for `remove`, `collections.yml` as it is. As in the build,
+   nothing is written to `~/.ansible`.
+6. Makes the new `collections.yml` from the collections fetched (see below),
+   and the new extra `collections` of `app/pyproject.toml` from the
+   `requirements.txt` of each collection of the new list.
+7. Prints the plan: the changes to `collections.yml` and `app/pyproject.toml`
+   as unified diffs, the notes described below, and a line that says that
+   `app/uv.lock` and `CHANGELOG.md` follow from `uv lock`, which runs only
+   after the answer. A dry run ends here, with `Dry run: nothing was
+   changed.` and status 0.
+8. Asks `Apply these changes and run "make smoke"? [y/N]`. Any answer but
+   `y` or `yes`, in capitals too, and the end of the input end the run with
+   `collection.py: nothing was changed` and status 1.
+9. Runs `uv lock` on the new `app/pyproject.toml` beside the present
+   `app/uv.lock`, in the temporary directory, and makes the entries of
+   `CHANGELOG.md`. It prints the packages that enter, change in or leave
+   `app/uv.lock`, and the diff of `CHANGELOG.md`.
+10. Reads the four files again and writes them. When one of them is no
+    longer as in step 2, as when another run wrote it in the meantime, it
+    writes nothing and stops with `collection.py: collections.yml changed
+    after this run read it; nothing was written, run again` and status 1.
+11. Has the build fetch the collections of the new `collections.yml`, as
+    `make build` does, and checks that these are the collections that the
+    plan was made from: the same names, each with a byte-identical
+    `MANIFEST.json`, which holds the SHA-256 of the collection's
+    `FILES.json`, the list of its files with their checksums. Then it runs
+    `make smoke`, and prints `Done: review the changes with git diff;
+    nothing is committed.`
 
-Only `requirements.txt` is read. Other files that name what a collection
-needs, such as `bindep.txt`, `meta/ee-requirements.txt` or its documentation,
-are not. Of `requirements.txt`, the script skips and prints option lines
+Until step 10 nothing tracked is written: the script writes only its
+temporary directory and, as the build does, `build/galaxy`. A dry run needs
+Galaxy and does not run `uv lock`; it needs PyPI only for the script's own
+libraries, which uv keeps in its cache. A real run fetches the listed
+collections from Galaxy twice, in steps 5 and 11.
+
+In a copy of the repository, `add ansible.netcommon` answered `y` took 7
+minutes, making the venv of `ansible-galaxy` first, and passed 59 of 59
+checks. `uv lock` added 11 packages for the seven lines of its
+`requirements.txt`, and the executable grew to 73.9 MB, with
+`libstdc++.so.6` and `libz.so.1` among the libraries that fsbpyr says the
+target needs. `remove ansible.netcommon` answered `y` after it took 149 s and
+passed 58 of 58 checks, and `git diff` then showed the new entries of
+`CHANGELOG.md` only.
+
+The new `collections.yml`:
+
+- A collection added goes at the end of the file. It is the maintainer's
+  entry, and leaves only by `remove`.
+- Each collection fetched that the file does not list goes after it, pinned
+  too, with the comment `# required by NAME; listed so that its version is
+  pinned` directly above it. An entry with that comment stays only while a
+  collection of the list requires it: its comment is written anew from the
+  fetched `MANIFEST.json` files at every run, and an entry that no collection
+  of the list requires any more goes, with its comment.
+- Every other entry keeps its place and its version: the pins of the other
+  collections never move. When the collection requires another release of a
+  listed one, or a listed one another release of it, `ansible-galaxy` stops
+  with its own error and the script with `collection.py: ansible-galaxy
+  failed with exit status 1`. With ansible.netcommon 8.8.1 listed, which
+  requires `ansible.utils:>=3.0.0`, `update ansible.utils --version 2.12.0`
+  stopped so after 161 s, with `Could not satisfy the following
+  requirements:` and the two. Update the other collection first, or give
+  `--version` of a release that fits.
+- Other comments and blank lines stay where they are.
+
+`remove` takes the collection out, with each entry with the comment that only
+it required. It refuses, after the resolve, a collection that a remaining one
+requires (`collection.py: NAME is required by A and B`), and a removal that
+would leave the file without a collection. The libraries that only its
+`requirements.txt` named leave the extra, and `uv lock` takes out of the lock
+what nothing requires any more. `dependencies` is not touched, and the plan
+says so, with the libraries it names: `Not touched: "dependencies" of
+app/pyproject.toml (ansible-core, requests); remove by hand what only NAME
+needed.` requests, for one, was added for community.docker.
+
+A run that would take out of `app/uv.lock` a package that `fs-packages` under
+`[tool.fsbpyr]` names, which fsbpyr then refuses to build, is refused after
+`uv lock`, and nothing is written. `remove ansible.utils` ends so, with
+`collection.py: app/pyproject.toml: fs-packages names ttp, which these
+changes take out of app/uv.lock; take it out of fs-packages, then run again`.
+
+Only `requirements.txt` adds libraries. Of it, the script skips option lines
 (those that start with `-`, such as `-r`, `-e` or `--index-url`), lines that
 are no plain PEP 508 requirement, requirements by URL, and `ansible`,
-`ansible-core` and `ansible-base`. It adds every other library, those that
-only the modules on target hosts need included: `requirements.txt` does not
-tell the two apart, so these are packed too.
+`ansible-core` and `ansible-base`; a backslash at the end of a line continues
+it, unless the line holds only a comment, as pip reads the file, and the
+options after a requirement, such as `--hash=...`, are dropped.
+For each collection that the run adds or updates, the plan lists the lines
+skipped under `Not added, from the requirements.txt of NAME VERSION:`. It
+adds every other library, those that only the modules on target hosts need
+included: `requirements.txt` does not tell the two apart, so these are packed
+too. `meta/ee-requirements.txt` is not read into the lock. For each
+collection that the run adds or updates, the plan names the libraries of
+that file that the present `app/uv.lock` lacks. With ansible.netcommon
+added, which brought paramiko, `update community.docker --version 5.4.0
+--dry-run` printed `Not read: meta/ee-requirements.txt of community.docker
+5.4.0 names docker, which app/uv.lock does not have`. `bindep.txt` and the
+documentation are not read.
 
-The script does not commit. When a step before `make smoke` fails, it leaves
-`collections.yml`, `app/pyproject.toml`, `app/uv.lock` and `CHANGELOG.md` as
-they were. When `make smoke` fails, it leaves its changes in place. To undo
-them, after a failed or a passed run:
+The entries of `CHANGELOG.md` go under `## [Unreleased]`: one for each
+collection added, updated or removed, under `### Added`, `### Changed` and
+`### Removed`, each made when it is missing, and one for the Python libraries
+that leave the extra and the lock. The entry of a collection names the
+libraries of its `requirements.txt` that enter the lock. Entries are only
+added: a collection added and removed again before a release leaves both
+entries, which the maintainer deletes.
+
+The script does not commit. When a tool fails before the writes (make,
+`ansible-galaxy` or uv: an unknown collection or version, a conflict with a
+pin), it prints the tool's output, then `collection.py: TOOL failed with exit
+status N`, and leaves the four files as they were. So does a SIGINT, SIGTERM
+or SIGHUP to the script before the writes, with status 130, 143 or 129. When
+a write fails, the files written before it get their old texts back, and the
+line ends with `are as they were`. When the
+build's fetch fails or differs from the plan, `make smoke` fails, or a
+SIGINT, SIGTERM or SIGHUP comes while they run, the script leaves its
+changes in place and prints how to undo them, which also works after a
+passed run and discards other uncommitted changes to the four files too:
 
 ```sh
 git checkout -- collections.yml app/pyproject.toml app/uv.lock CHANGELOG.md
 ```
 
+### Python libraries
+
+`app/pyproject.toml` has two lists of Python libraries. `dependencies`
+belongs to the maintainer: ansible-core, and the libraries added by hand, now
+requests. The extra `collections`, under `[project.optional-dependencies]`,
+belongs to `collection.py`, which never writes `dependencies`. It writes the
+extra anew at every run from the `requirements.txt` of the collections that
+`collections.yml` lists: one line per requirement, sorted by name, with the
+collections that name it in a comment, or `collections = []` when there is
+none. It edits the extra only in that form. `extras = ["collections"]` under
+`[tool.fsbpyr]` has fsbpyr pack the extra, and `uv lock` locks both lists in
+`app/uv.lock`.
+
+To add a library by hand, such as jmespath, which community.general's
+`json_query` filter needs and which is not inside: add it to `dependencies`,
+run `UV_PYTHON_DOWNLOADS=never uv lock --project app`, then `make build`.
+requests, for community.docker, which has no `requirements.txt` and names its
+libraries in `meta/ee-requirements.txt`, was added so, with
+`UV_PYTHON_DOWNLOADS=never uv add --project app --no-sync requests`, which
+does both steps.
+
+`uv lock` may run code of a library: of one that PyPI has only as source, it
+runs the build to learn what the library requires. Without uv's cache,
+`uv lock` with docopt 0.6.2 in the extra ran docopt's setuptools to prepare
+its metadata, and locked it. This is why the script runs `uv lock` only after
+the answer: until then, no code of a library that a downloaded
+`requirements.txt` names has run. Whether fsbpyr packs a library that has no
+wheel was not tried.
+
 ### Editing collections.yml by hand
 
-To remove, pin or update a collection, or to add one without the script, edit
-`collections.yml` and run `make build`. An entry without a `version` gets the
-newest release at the time of the fetch.
+`collection.py` edits `collections.yml` only in the form that it writes:
 
-The Python libraries of a collection added by hand are not packed, nor are
-those that its `requirements.txt` does not list. For example,
-community.general's `json_query` filter needs jmespath, which is not inside.
-Add such a library to `dependencies` in `app/pyproject.toml`, run `uv lock` in
-`app/`, then `make build`. requests, for community.docker, which has no
-`requirements.txt` and names its libraries in `meta/ee-requirements.txt`, was
-added so, with `UV_PYTHON_DOWNLOADS=never uv add --project app --no-sync
-requests`, which does both steps as `add_collection.py` does.
+```yaml
+# comments and blank lines
+collections:
+  - name: ansible.posix
+    version: 2.2.2
+  # required by community.docker and community.general; listed so that its version is pinned
+  - name: community.library_inventory_filtering_v1
+    version: 1.1.5
+```
+
+After the line `collections:` come only `  - name: NAMESPACE.COLLECTION`,
+each directly followed by `    version: X.Y.Z`, comment lines and blank
+lines, every name once and at least one entry. Another form is refused before
+any tool runs, with one line that names the line, where one is to blame, and
+the form expected.
+
+The build accepts more: any form of an `ansible-galaxy` requirements file,
+and an entry without a `version`, which gets the newest release at the time
+of the fetch. So to remove, pin or update a collection, or to add one,
+without the script, edit `collections.yml` and run `make build`; to use the
+script again afterwards, bring the file back into its form. A hand edit
+leaves the libraries and `CHANGELOG.md` to the maintainer: the libraries of a
+collection added by hand are not packed until the script runs again, which
+writes the extra anew from the `requirements.txt` of every listed collection.
+Deleting the comment `# required by ...` above an entry makes it the
+maintainer's: the script then keeps it when no collection requires it any
+more. A comment of that form that names anything but collections, such as
+`# required by the site playbook; listed so that its version is pinned`, is
+an ordinary comment, and its entry the maintainer's.
 
 ## The cache
 
@@ -561,9 +740,13 @@ podman run --rm --network=none --pull=never --security-opt label=disable \
 
 `make pytest` runs the tests of `tests/` with pytest: those of `tests/lib.sh`,
 the harness of `tests/smoke.sh`, which run small suites beside a stand-in
-executable, and those of `tests/expected.py`. uvx fetches pytest, at the
-version the Makefile pins in `PYTEST_VERSION`, and the libraries packaging and
-PyYAML from PyPI at the first run. The tests run on the Python of
+executable; those of `tests/expected.py`; those of `collection_text.py`; and
+those of `collection.py`, which run the script as a process in a temporary
+directory, with the stand-ins of `tests/stubs/` for make, uv and
+`ansible-galaxy` and without the network, and the real make on the targets
+of the Makefile. uvx fetches pytest, at the version the Makefile pins in
+`PYTEST_VERSION`, and the libraries that the header of `collection.py` names,
+packaging and PyYAML, from PyPI at the first run. The tests run on the Python of
 `app/.python-version`, leave no cache and no bytecode in the repository, and
 write their result to `build/pytest/junit.xml`. `make check` runs `make lint`,
 `make pytest` and `make smoke`, in that order.
@@ -650,8 +833,9 @@ to root and to another user.
 `make lint` checks the repository's own files. Astral's ruff lints the Python
 files (`ruff check`) and checks their format (`ruff format --check`), ty
 checks their types, and shellcheck checks the shell scripts of `tests/`
-together with the files they source (`shellcheck -x tests/*.sh`), so
-`tests/smoke.sh` with `tests/lib.sh`. The Makefile pins
+together with the files they source (`shellcheck -x tests/*.sh
+tests/stubs/*`), so `tests/smoke.sh` with `tests/lib.sh`, and the stand-ins
+of `tests/stubs/`. The Makefile pins
 each tool in `RUFF_VERSION`, `TY_VERSION` and `SHELLCHECK_PY_VERSION` (the
 PyPI package shellcheck-py, which ships shellcheck) and runs it with `uvx`:
 uv fetches each version from PyPI at its first use, and nothing has to be
@@ -662,8 +846,10 @@ fetched collections, `build/` and `dist/`, are not checked.
 ty resolves the imports in the venv of `ansible-galaxy`, which `make lint`
 makes first when it is missing, and takes the Python version from it. pytest
 is not in that venv, so in the test files `tests/test_*.py` ty does not report
-an import it cannot resolve. ruff gets the version from `app/.python-version`
-through the Makefile.
+an import it cannot resolve. `collection.py` is a script with inline
+metadata, which ty checks in an environment of its own; `extra-paths` in
+`ty.toml` lets it find `collection_text.py` beside it. ruff gets the version
+from `app/.python-version` through the Makefile.
 
 ## Licence
 

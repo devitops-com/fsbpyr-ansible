@@ -1,0 +1,36 @@
+#!/bin/sh
+# A stand-in for uv in the tests of collection.py, first on PATH. It appends its arguments to
+# $STUB_LOG. "uv lock --project DIR" wants pyproject.toml, uv.lock and .python-version in DIR and
+# UV_PYTHON_DOWNLOADS=never, then puts the lock $STUB_LOCK, when it is set, in place of
+# DIR/uv.lock. With "lock" in $STUB_FAIL it fails as uv does on a resolution without a solution.
+set -eu
+echo "uv $*" >>"${STUB_LOG:?}"
+if [ "${UV_PYTHON_DOWNLOADS:-}" != never ]; then
+    echo "the stand-in of uv: UV_PYTHON_DOWNLOADS is not \"never\"" >&2
+    exit 3
+fi
+project=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --project)
+        project=$2
+        shift
+        ;;
+    esac
+    shift
+done
+for file in pyproject.toml uv.lock .python-version; do
+    if [ ! -f "$project/$file" ]; then
+        echo "the stand-in of uv: $project/$file is missing" >&2
+        exit 3
+    fi
+done
+case " ${STUB_FAIL:-} " in
+*" lock "*)
+    echo "error: No solution found when resolving dependencies (the stand-in of uv)" >&2
+    exit 1
+    ;;
+esac
+if [ -n "${STUB_LOCK:-}" ]; then
+    cp "$STUB_LOCK" "$project/uv.lock"
+fi

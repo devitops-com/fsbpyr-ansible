@@ -1,0 +1,42 @@
+#!/bin/sh
+# A stand-in for ansible-galaxy in the tests of collection.py, at
+# build/galaxy/venv/bin/ansible-galaxy of a test's root. It appends its arguments to $STUB_LOG,
+# then copies a tree of collections, NAMESPACE/NAME/MANIFEST.json and the like, into the
+# ansible_collections of the directory of -p: $STUB_NEWEST for the probe (--no-deps NAME),
+# $STUB_FETCHED for the resolve (-r FILE), whose FILE it keeps as $STUB_KEPT. A step named in
+# $STUB_FAIL, "probe" or "resolve", fails. With $STUB_SLEEP it creates $STUB_SLEEPING and
+# becomes a sleep of that many seconds, so that a signal to the tool kills it.
+set -eu
+echo "ansible-galaxy $*" >>"${STUB_LOG:?}"
+# the build's own settings, which keep ansible-galaxy out of ~/.ansible
+: "${ANSIBLE_HOME:?}" "${ANSIBLE_LOCAL_TEMP:?}"
+step=probe
+tree=${STUB_NEWEST:-}
+target=
+while [ $# -gt 0 ]; do
+    case $1 in
+    -r)
+        step=resolve
+        tree=${STUB_FETCHED:-}
+        cp "$2" "${STUB_KEPT:?}"
+        shift
+        ;;
+    -p)
+        target=$2
+        shift
+        ;;
+    esac
+    shift
+done
+case " ${STUB_FAIL:-} " in
+*" $step "*)
+    echo "ERROR! the stand-in of ansible-galaxy fails at the $step" >&2
+    exit 1
+    ;;
+esac
+if [ -n "${STUB_SLEEP:-}" ]; then
+    : >"${STUB_SLEEPING:?}"
+    exec sleep "$STUB_SLEEP"
+fi
+mkdir -p "$target/ansible_collections"
+cp -R "${tree:?}/." "$target/ansible_collections"

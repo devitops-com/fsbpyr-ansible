@@ -20,7 +20,7 @@ UVX := env UV_PYTHON_DOWNLOADS=never uvx
 PYTHON_VERSION := $(strip $(file <app/.python-version))
 RUFF_TARGET := py$(subst .,,$(PYTHON_VERSION))
 
-TARGETS := build smoke lint pytest check clean
+TARGETS := build smoke lint pytest check clean collection-add collection-update collection-remove
 .PHONY: $(TARGETS)
 
 build: $(COLLECTIONS)
@@ -36,7 +36,7 @@ $(COLLECTIONS): collections.yml app/uv.lock build/galaxy/venv/bin/ansible-galaxy
 	touch $@
 
 # The venv of ansible-galaxy, on the Python of app/.python-version, synced again when the lock
-# or that file changes; add_collection.py makes it too.
+# or that file changes; collection.py makes it too.
 build/galaxy/venv/bin/ansible-galaxy: app/uv.lock app/.python-version
 	$(GALAXY_ENV) uv sync --project app --locked --no-install-project --quiet
 	touch $@
@@ -51,18 +51,25 @@ lint: build/galaxy/venv/bin/ansible-galaxy
 	$(UVX) ruff@$(RUFF_VERSION) check --target-version $(RUFF_TARGET)
 	$(UVX) ruff@$(RUFF_VERSION) format --check --target-version $(RUFF_TARGET)
 	$(UVX) ty@$(TY_VERSION) check
-	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck -x tests/*.sh
+	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck -x tests/*.sh tests/stubs/*
 
-# The tests of tests/ get the Python libraries that the header of add_collection.py names, on the
+# The tests of tests/ get the Python libraries that the header of collection.py names, on the
 # Python of app/.python-version, and the root on sys.path, so that they import its scripts. They
 # leave no cache and no bytecode in the repository.
 pytest:
-	PYTHONDONTWRITEBYTECODE=1 $(UVX) --python $(PYTHON_VERSION) --with-requirements add_collection.py \
+	PYTHONDONTWRITEBYTECODE=1 $(UVX) --python $(PYTHON_VERSION) --with-requirements collection.py \
 		pytest@$(PYTEST_VERSION) -p no:cacheprovider --rootdir=. -o pythonpath=. \
 		--junitxml=build/pytest/junit.xml tests
 
 # Everything that runs on this machine, the gate before a commit.
 check: lint pytest smoke
+
+# collection.py through make: make collection-add NAME=ansible.netcommon [VERSION=8.8.1] [DRY_RUN=1]
+# Any DRY_RUN but an empty one is a dry run. The three variables stay out of the environment of
+# the tools that the script starts.
+unexport NAME VERSION DRY_RUN
+collection-add collection-update collection-remove: collection-%:
+	./collection.py $* $(NAME)$(if $(VERSION), --version $(VERSION))$(if $(DRY_RUN), --dry-run)
 
 clean:
 	rm -rf build dist $(COLLECTIONS) .ruff_cache
