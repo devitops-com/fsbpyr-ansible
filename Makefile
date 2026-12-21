@@ -50,4 +50,4 @@ lint: build/galaxy/venv/bin/ansible-galaxy
 	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck tests/smoke.sh
 
 clean:
-	rm -rf build dist $(COLLECTIONS)
+	rm -rf build dist $(COLLECTIONS) .ruff_cache

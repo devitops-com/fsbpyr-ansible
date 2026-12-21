@@ -162,3 +162,6 @@ wiki/**/*.png
 
 # The collections of collections.yml, fetched by "make build" into the app's package
 /app/fsbpyr_ansible/ansible_collections/
+
+# ruff's cache, which "make lint" writes
+/.ruff_cache/
