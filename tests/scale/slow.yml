@@ -1,0 +1,12 @@
+- name: Four tasks on localhost, during which another build of the executable starts
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Sleep 1
+      ansible.builtin.command: sleep 2
+    - name: Sleep 2
+      ansible.builtin.command: sleep 2
+    - name: Sleep 3
+      ansible.builtin.command: sleep 2
+    - name: Sleep 4
+      ansible.builtin.command: sleep 2

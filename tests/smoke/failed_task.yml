@@ -1,0 +1,7 @@
+- name: A task that fails
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Fail
+      ansible.builtin.fail:
+        msg: the smoke test expects this failure

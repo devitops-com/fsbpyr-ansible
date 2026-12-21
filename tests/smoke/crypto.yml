@@ -1,0 +1,45 @@
+- name: Modules of community.crypto, which use the library cryptography
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Create a temporary directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: smoke-crypto.
+      register: smoke_tmp
+
+    - name: Work in it and remove it
+      block:
+        - name: Make a private key
+          community.crypto.openssl_privatekey:
+            path: "{{ smoke_tmp.path }}/key.pem"
+            type: Ed25519
+
+        - name: Make a signing request
+          community.crypto.openssl_csr_pipe:
+            privatekey_path: "{{ smoke_tmp.path }}/key.pem"
+            common_name: smoke.example
+          register: smoke_csr
+
+        - name: Sign it with its own key
+          community.crypto.x509_certificate:
+            path: "{{ smoke_tmp.path }}/certificate.pem"
+            privatekey_path: "{{ smoke_tmp.path }}/key.pem"
+            csr_content: "{{ smoke_csr.csr }}"
+            provider: selfsigned
+
+        - name: Read the certificate
+          community.crypto.x509_certificate_info:
+            path: "{{ smoke_tmp.path }}/certificate.pem"
+          register: smoke_certificate
+
+        - name: Check the certificate
+          ansible.builtin.assert:
+            that:
+              - smoke_certificate.subject.commonName == 'smoke.example'
+              - smoke_certificate.public_key_type == 'Ed25519'
+      always:
+        - name: Remove the temporary directory
+          ansible.builtin.file:
+            path: "{{ smoke_tmp.path }}"
+            state: absent

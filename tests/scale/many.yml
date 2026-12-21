@@ -1,0 +1,6 @@
+- name: A hundred hosts at once, each module a copy of the executable
+  hosts: many
+  gather_facts: false
+  tasks:
+    - name: Sleep
+      ansible.builtin.command: sleep 5

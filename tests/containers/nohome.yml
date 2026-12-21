@@ -1,0 +1,16 @@
+- name: Become a user without a writable home
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Run as nohome with a cache of its own
+      ansible.builtin.command:
+        cmd: id -un
+      become: true
+      become_user: nohome
+      environment:
+        FSBPYR_CACHE_DIR: /tmp/nohome-cache
+      register: smoke_id
+      changed_when: false
+    - name: Check the user
+      ansible.builtin.assert:
+        that: smoke_id.stdout == 'nohome'

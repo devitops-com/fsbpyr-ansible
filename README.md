@@ -31,7 +31,11 @@ make build                          # dist/fsbpyr-ansible and one link per comma
 make smoke                          # build, then run tests/smoke.sh
 make lint                           # check the Python files and the scripts of tests/
 make pytest                         # run the tests of tests/ with pytest
-make check                          # lint, pytest and smoke, before a commit
+make reproducible                   # build twice and compare the two files
+make check                          # lint, pytest, smoke and reproducible
+make images                         # fetch and build the container images
+make containers                     # build, then run tests/containers.sh
+make scale                          # build, then run tests/scale.sh
 make clean                          # remove build/, dist/ and the fetched collections
 make build FSBPYR=/path/to/fsbpyr   # use another fsbpyr than the one on PATH
 make collection-add NAME=ansible.netcommon      # add a collection to collections.yml
@@ -47,6 +51,24 @@ The last three start `collection.py`, and take `VERSION=X.Y.Z` and
 collections, see [Collections](#collections)) and the links
 `dist/ansible`, `dist/ansible-playbook` and so on beside it. At the end it
 prints the commands to deploy the file.
+
+`make reproducible` runs `make build`, builds the same files once more into
+`build/reproducible/fsbpyr-ansible`, prints the SHA-256 of both files and
+fails when they differ. The two builds run one after the other, from the same
+directory, on the same machine and with the same caches of uv and fsbpyr, so
+a difference that only another path, machine, day or empty cache brings does
+not show. With the current build they were the same, and the target took
+6.7 s.
+
+`make images` needs podman and the network. It is the one target that needs
+a registry: podman fetches each image of the container suite that it does
+not have, and builds the one of `tests/containers/Containerfile`, which also
+needs Debian's mirror, when its tag is missing. `make containers` needs
+podman and those images, and no network. `make scale` needs fsbpyr, uv and
+about 7 GB of free memory, and stops before its checks with less than 8 GiB.
+None of the three is part of `make check`; see
+[The container suite](#the-container-suite) and
+[The scale job](#the-scale-job).
 
 `app/.python-version` chooses the CPython minor version, now 3.14, both of
 the executable and of the venv in which the build runs `ansible-galaxy`.
@@ -220,8 +242,9 @@ current build, `(7 extensions)`. It checks the machine's libraries, not the
 cache; see
 [Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
 The current build was built and run on Debian 13 on x86-64 with glibc 2.41,
-and run in the Debian 12 and Debian 13 containers that this README names; on
-no other machine or distribution.
+and run in the containers of [The container suite](#the-container-suite) and
+the Debian 13 containers that this README names; on no other machine or
+distribution.
 
 ## How it differs from Ansible in a venv
 
@@ -415,14 +438,27 @@ Galaxy and does not run `uv lock`; it needs PyPI only for the script's own
 libraries, which uv keeps in its cache. A real run fetches the listed
 collections from Galaxy twice, in steps 5 and 11.
 
-In a copy of the repository, `add ansible.netcommon` answered `y` took 7
-minutes, making the venv of `ansible-galaxy` first, and passed 59 of 59
-checks. `uv lock` added 11 packages for the seven lines of its
-`requirements.txt`, and the executable grew to 73.9 MB, with
-`libstdc++.so.6` and `libz.so.1` among the libraries that fsbpyr says the
-target needs. `remove ansible.netcommon` answered `y` after it took 149 s and
-passed 58 of 58 checks, and `git diff` then showed the new entries of
-`CHANGELOG.md` only.
+`make smoke` fails for a collection of `collections.yml` that no check runs a
+plugin of, and for a Python library of `app/pyproject.toml` that
+`tests/smoke/libraries.py` does not call, with a line that names the file to
+edit; see [Testing](#testing). So `add` ends with a failed `make smoke`, its
+changes left in place, until a `plugin_check` that runs a plugin of the new
+collection is written in `tests/smoke.sh` and a call of each library it
+brings in `tests/smoke/libraries.py`; then `make smoke` passes. An `update`
+that brings a library ends so too, and so does a `remove` that leaves a
+collection whose check needs the one removed: in a copy of the repository
+without community.docker in `collections.yml`,
+community.library_inventory_filtering_v1, which community.general also
+requires, failed for want of a check.
+
+In a copy of the repository, before `make smoke` failed so,
+`add ansible.netcommon` answered `y` took 7 minutes, making the venv of
+`ansible-galaxy` first, and passed 59 of 59 checks. `uv lock` added 11
+packages for the seven lines of its `requirements.txt`, and the executable
+grew to 73.9 MB, with `libstdc++.so.6` and `libz.so.1` among the libraries
+that fsbpyr says the target needs. `remove ansible.netcommon` answered `y`
+after it took 149 s and passed 58 of 58 checks, and `git diff` then showed
+the new entries of `CHANGELOG.md` only.
 
 The new `collections.yml`:
 
@@ -518,7 +554,9 @@ none. It edits the extra only in that form. `extras = ["collections"]` under
 
 To add a library by hand, such as jmespath, which community.general's
 `json_query` filter needs and which is not inside: add it to `dependencies`,
-run `UV_PYTHON_DOWNLOADS=never uv lock --project app`, then `make build`.
+run `UV_PYTHON_DOWNLOADS=never uv lock --project app`, then `make build`, and
+write a call of it in `tests/smoke/libraries.py`, without which `make smoke`
+fails.
 requests, for community.docker, which has no `requirements.txt` and names its
 libraries in `meta/ee-requirements.txt`, was added so, with
 `UV_PYTHON_DOWNLOADS=never uv add --project app --no-sync requests`, which
@@ -727,10 +765,11 @@ writes nothing into the repository besides, so it also runs on a repository
 mounted read-only. A relative `TEST_STATE` is taken from the working
 directory. When the script cannot create that directory, or its path has a
 space, at which Ansible splits some paths of the checks, it prints one line
-and exits with status 2. Started from the repository's root, this passed in
-`registry.access.redhat.com/ubi9/ubi-minimal:latest` and
-`registry.suse.com/bci/bci-base:15.7`, as root and with `--user nobody`, with
-the two checks of `ansible-pull` skipped:
+and exits with status 2. `make containers` runs it so in four distributions,
+as root and with `--user nobody`, with the two checks of `ansible-pull`
+skipped, as the images have no git; see
+[The container suite](#the-container-suite). By hand, from the repository's
+root:
 
 ```sh
 podman run --rm --network=none --pull=never --security-opt label=disable \
@@ -740,19 +779,29 @@ podman run --rm --network=none --pull=never --security-opt label=disable \
 
 `make pytest` runs the tests of `tests/` with pytest: those of `tests/lib.sh`,
 the harness of `tests/smoke.sh`, which run small suites beside a stand-in
-executable; those of `tests/expected.py`; those of `collection_text.py`; and
+executable; those of `tests/expected.py`; those of `collection_text.py`;
 those of `collection.py`, which run the script as a process in a temporary
 directory, with the stand-ins of `tests/stubs/` for make, uv and
 `ansible-galaxy` and without the network, and the real make on the targets
-of the Makefile. uvx fetches pytest, at the version the Makefile pins in
+of the Makefile; and those of `tests/test_docs.py`, which read `README.md`
+and `CHANGELOG.md` without their code blocks, code spans, marks of emphasis
+and link targets: every version that `README.md` states directly after the
+name of a distribution of
+`app/uv.lock` or of a collection of `collections.yml` must be the pinned one,
+`README.md` must state that of ansible-core, and `CHANGELOG.md` must state
+the pinned versions of ansible-core and of each collection, as in
+`ansible-core 2.22.1`. uvx fetches pytest, at the version the Makefile pins in
 `PYTEST_VERSION`, and the libraries that the header of `collection.py` names,
 packaging and PyYAML, from PyPI at the first run. The tests run on the Python of
 `app/.python-version`, leave no cache and no bytecode in the repository, and
 write their result to `build/pytest/junit.xml`. `make check` runs `make lint`,
-`make pytest` and `make smoke`, in that order.
+`make pytest`, `make smoke` and `make reproducible`, in that order: the gate
+before a commit. `make containers`, after `make images` once, and
+`make scale` run apart from it.
 
 There is one smoke check per collection that `collections.yml` lists, so their
-number grows with the list. All pass with the current build. They cover:
+number grows with the list. With the current build, `make smoke` ran 88
+checks, which all passed, in 54 s with the build. They cover:
 
 - `--version` of each of the nine commands: through its link, through its
   link with no locale variable in the environment, and in the named form,
@@ -777,8 +826,46 @@ number grows with the list. All pass with the current build. They cover:
 - `ansible-pull` of a playbook from a git repository that the script makes,
   through the link and in the named form, both started in a directory without
   links. When git is not installed, these two checks are skipped.
+- `fsbpyr-ansible` with no argument, with `bogus`, `--help` and `--version`,
+  and with `python_file.py` in the directory of that file: each exits with
+  status 2, its usage on stderr and nothing on stdout. Given the path of
+  `tests/smoke/python_file.py` and two arguments, it runs the file, with the
+  executable as `sys.executable`, and alone with a pipe on stdin it runs the
+  program on the pipe, with the same `sys.executable`. A link of another name
+  shows the usage under its own name, and with the arguments
+  `ansible --version` starts that command. Each of the nine links starts
+  with a Python file as its argument, and none runs it.
+- `ansible --version` with `PYTHONPATH` naming a directory with a
+  `sitecustomize.py` and with `PYTHONWARNINGS=error`, which must succeed
+  without running the file, and its output, which must show the ansible
+  package in the cache and the executable as the Python.
+  `FSBPYR_SELFTEST=natives` must report that all natives load.
+- The exit statuses of a play with a failed task (2), of a playbook that is
+  no YAML (4), of `ansible-vault view` with another password (1), and of a
+  play that gets SIGINT while its task runs (99, `User interrupted
+  execution`).
+- Four first starts at once into one empty cache: each must succeed, and the
+  cache must have one unpacked copy. A file of the cache changed after the
+  unpacking must be restored at the next start, which says so on stderr.
+- A play on 8 hosts of an inventory with the local connection and the
+  executable as their Python, with `-f 8`: it must pass at the default limit
+  of copies, and fail with fsbpyr's line when the caller sets
+  `FSBPYR_MAX_INSTANCES=4`. The copies that the user runs beside the smoke
+  test count too: the first can then fail, and the second pass, for them.
+- `ansible-config dump` in a directory that others may write to, whose
+  `ansible.cfg` it must ignore with a warning; a failing task with `no_log`,
+  whose arguments must not show, also with `-v`; a variable that
+  `ansible-vault encrypt_string` encrypted with a vault ID, which a playbook
+  must read with that ID; `ansible-vault rekey` to a password that a script
+  prints, and `view` with that script; and `ansible-console localhost`, which
+  must run `ping` read from stdin.
 - For each collection in `collections.yml`, one check that
   `ansible-galaxy collection list` shows it with that version, in the cache.
+- A collection community.general on `ANSIBLE_COLLECTIONS_PATH`, in
+  `tests/smoke/user_collection`, whose filter `dict_kv` must be used in place
+  of the packed one's, and `ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false`, with
+  which that filter must not be found. When `collections.yml` lacks
+  community.general, these two checks are skipped.
 - A playbook with a module, a filter and a lookup of community.general, run
   with the `profile_tasks` callback of ansible.posix. When `collections.yml`
   lacks either collection, this check is skipped.
@@ -793,24 +880,48 @@ number grows with the list. All pass with the current build. They cover:
   version`), which the machine need not run; a missing Python library fails
   it. When `collections.yml` lacks community.docker, these two checks are
   skipped.
+- A playbook that makes an Ed25519 key, a signing request and a self-signed
+  certificate with modules of community.crypto and reads the certificate with
+  `community.crypto.x509_certificate_info`, and
+  `ansible-doc -t inventory community.docker.docker_containers`, whose text
+  must have the doc fragment of community.library_inventory_filtering_v1.
+  Each is skipped when `collections.yml` lacks a collection it runs.
+- `tests/smoke/libraries.py`, run by the executable with `app/pyproject.toml`,
+  which calls each Python library of `dependencies` and of the extra
+  `collections` but ansible-core, with a file it ships beside its modules
+  where it has one: requests with certifi's certificates, jsonschema with the
+  meta-schema of Draft 2020-12, netaddr with its registry of the IEEE, and
+  textfsm, ttp and xmltodict with a parse. It prints `ok   NAME` or
+  `FAIL NAME: REASON` for each, and fails for a library it has no call for,
+  with `FAIL NAME: tests/smoke/libraries.py has no call for it`.
+- Last, for each collection of `collections.yml` that no `plugin_check` of
+  `tests/smoke.sh` ran a plugin of, a check `a plugin of NAME` that fails with
+  `tests/smoke.sh has no plugin_check for NAME that ran: add one that runs a
+  plugin of it and needs no collection that collections.yml lacks`. A
+  `plugin_check` that is skipped, because `collections.yml` lacks a
+  collection it runs, runs no plugin.
 
-Not tested with the current build: hosts over SSH, become other than the
-cases in [The cache](#the-cache) and
+Not tested with the current build: hosts over SSH other than the container's
+own of [The container suite](#the-container-suite), become other than the
+cases there and in [The cache](#the-cache) and
 [Many copies at once](#many-copies-at-once), become methods other than sudo,
 a comparison of output with a venv other than the one for the locale below,
 machines and distributions other than those named here, `ansible-console`
-beyond `--version`, the plugins of the collections other than the module,
-filter, lookup, callback and parser named above and the two of
-community.docker, and community.docker against a Docker daemon.
+beyond `--version` and one `ping`, the plugins of the collections other than
+those named above, a Python library beyond its one call, and community.docker
+against a Docker daemon.
 
-By hand, not by `make smoke`, with the current build: the plays of
-[Many copies at once](#many-copies-at-once), and the containers of it and of
-[Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
-In a Debian 12 container with an ordinary cache, the commands of the second
-all succeeded. On the build machine, the nine commands' `--version` showed
-the same as with the build before, apart from paths, and ten starts of
-`ansible --version` took 199.4 ms on average, against 200.5 ms with the build
-before.
+By hand, not by a make target, with the current build: the plays and the
+Debian 13 containers of [Many copies at once](#many-copies-at-once), of which
+`make scale` runs only a play of 100 hosts at the machine's default limit and
+`make containers` none; and the containers of
+[Compiled libraries that do not load](#compiled-libraries-that-do-not-load),
+of which `make containers` runs only `ansible --version`, with the cache on a
+`noexec` mount and without `libgcc_s.so.1`. In a Debian 12 container with an
+ordinary cache, the commands of that section all succeeded. On the build
+machine, the nine commands' `--version` showed the same as with the build
+before, apart from paths, and ten starts of `ansible --version` took
+199.4 ms on average, against 200.5 ms with the build before.
 
 By hand, not by `make smoke`, with the current build under `env -i`: in the
 venv `build/galaxy/venv` and in the executable, `ansible --version` gave the
@@ -824,9 +935,120 @@ library lacks); `LC_CTYPE=C`, alone and with `LANG=en_US.UTF-8`;
 `PYTHONCOERCECLOCALE=0 LANG=C` the venv stops and the executable starts.
 
 On earlier builds: 128 command-line cases gave the same output as a venv,
-apart from paths, versions and the differences above. SSH by key and by
-password to a container worked. So did become through sudo in a container,
-to root and to another user.
+apart from paths, versions and the differences above.
+
+### The container suite
+
+`make containers` builds the file and runs `tests/containers.sh` on the
+host. Each of its checks starts a new container with podman: without a
+network, with the repository mounted read-only at `/r` and a `tmpfs` at
+`/state` for the state of the scripts it runs there. It prints its lines as
+`tests/smoke.sh` does, and keeps its logs and `junit.xml` in
+`build/containers`; a check that runs a script in the container fails with
+the end of that script's output, its `failed:` lines among them. Its checks:
+
+- In `docker.io/library/debian:12`, `docker.io/library/ubuntu:24.04`,
+  `registry.access.redhat.com/ubi9/ubi-minimal:latest`, whose glibc 2.34 is
+  the oldest the file runs on, and `registry.suse.com/bci/bci-base:15.7`:
+  that the image has no `python3` and no `python`, and `tests/smoke.sh` as
+  root and as `nobody`, whose home is not writable. So all smoke checks, the
+  implicit localhost and the inventory host of
+  [Localhost in an inventory](#localhost-in-an-inventory) among them, run on
+  controllers without a Python.
+- `tests/smoke.sh` in Debian 12 with a read-only root.
+- The starts that must fail, in Debian 12 unless named: `ansible --version`
+  with a read-only root and as `nobody`, both without `FSBPYR_CACHE_DIR`,
+  with status 1 and a traceback of fsbpyr that ends with `set
+  FSBPYR_CACHE_DIR to a writable directory`; with the cache on a `tmpfs`
+  mounted `noexec`, and with every `libgcc_s.so.1` of the container deleted,
+  with status 70 and the lines of
+  [Compiled libraries that do not load](#compiled-libraries-that-do-not-load);
+  in `docker.io/library/alpine:3.22`, which has musl in place of glibc, with
+  status 127 and the shell's `not found`; and in
+  `docker.io/library/almalinux:8`, which has glibc 2.28, with status 1 and
+  the loader's ``version `GLIBC_2.34' not found``.
+- `tests/containers/ssh.sh`, as root in the image of
+  `tests/containers/Containerfile`, which starts sshd on loopback: `ping`
+  over SSH by key, by key with pipelining, by password, which ssh gets from
+  the link `ansible` through `SSH_ASKPASS`, and by password in the named
+  form, each with a connection of its own; `id` over SSH with become to
+  root through sudo with a password; and on localhost, become through sudo
+  to a user without a home, which must fail with the line of
+  [The cache](#the-cache) without `FSBPYR_CACHE_DIR`, and pass with it in
+  the task's environment.
+
+These are what the smoke test cannot show on the build machine: other
+distributions and C libraries, a controller without a Python, a user without
+a writable home, a read-only root, the refusals at the start, and hosts over
+SSH and sudo.
+
+The six public images come by tag from Docker Hub (`docker.io`), Red Hat's
+registry (`registry.access.redhat.com`) and SUSE's (`registry.suse.com`).
+The seventh, `localhost/fsbpyr-ansible-sshd:TAG`, TAG being the first 12
+hexadecimal digits of the SHA-256 of `tests/containers/Containerfile`, is
+built from that file on `debian:12`, with sshd, sudo and python3 from
+Debian's mirror. Its user `target`, that user's password and sudo rule are
+fixtures of the test, not secrets: its containers have no network.
+`make images` fetches each public image that podman lacks and builds the
+seventh when its tag is missing; an image that is there is never updated,
+so the suite keeps testing the image of a tag as it was first fetched. To
+refresh one by hand: `podman pull IMAGE` for a public one, which does not
+rebuild the seventh; for the seventh,
+`podman rmi localhost/fsbpyr-ansible-sshd:TAG`, then `make images`, which
+builds it with Debian's packages of the day. A changed
+`Containerfile` gets a new tag, and the image of the old one stays until it
+is removed so.
+
+Without podman, the script prints `podman is not installed: the container
+suite did not run` and exits with status 2. When an image is missing, it
+names each one, then prints `"make images" fetches and builds the images:
+the container suite did not run`, and exits with status 2. Both happen
+before any check, and write nothing. Each check must end within
+`CHECK_TIMEOUT` seconds, 300 unless the environment sets another; podman
+ends the container at that limit too, also when the end of the check has
+killed `podman run`. The variable does not reach the containers, where the
+scripts keep their own 120 s per check.
+
+With the current build and rootless podman 5.4.2 on Debian 13, the 20 checks
+passed in two runs, which took 7 min 30 s and 7 min 47 s with the build. Each
+of the nine runs of `tests/smoke.sh` passed 86 checks, with the two of
+`ansible-pull` skipped, in 46 to 56 s; `ssh.sh` passed its 7 checks in 10 to
+12 s.
+
+### The scale job
+
+`make scale` builds the file and runs `tests/scale.sh`, which no other
+target runs. It needs fsbpyr, uv and about 7 GB of free memory, prints its
+lines as `tests/smoke.sh` does and keeps its state in `build/scale`, isolated
+as that script's is. When `MemAvailable` of `/proc/meminfo` is below 8 GiB,
+it prints one line and exits with status 2 before any check, so that the
+job does not take the memory of the machine's other programs. Before the
+checks it builds a second executable into `build/scale/work/new`, from a
+copy of `app/` without the collections and with one comment line more in
+`app/fsbpyr_ansible/__init__.py`. Its checks:
+
+- `ansible-playbook -f 100` on 100 hosts of an inventory with the local
+  connection and the variable of
+  [Localhost in an inventory](#localhost-in-an-inventory), each running
+  `sleep 5`, at the default limit of copies; two such plays at once; and the
+  same play with the `ansible-playbook` of `build/galaxy/venv`, whose hosts
+  then run the venv's Python.
+- That the peak of memory of the executable's play is at most 1.3 times the
+  venv's. `tests/scale/peak_pss.py`, run by the venv's Python, sums the Pss
+  of `/proc/PID/smaps_rollup` over the play and its descendants, which it
+  finds by their parents, five times a second.
+- While a play of four tasks `sleep 2` on localhost runs, `ansible --version`
+  of the second executable on the same cache; and, with a copy of the
+  executable and its links in `build/scale/work/bin`, the second executable
+  moved over that copy 3 s into such a play. Both plays must pass, and the
+  cache of the second play must then hold two unpacked runtimes, the second
+  from the modules of its later tasks, which ran the new file.
+
+With the current build on 24 CPUs, the 6 checks passed in two runs, which
+took 44 s and 45 s with the build. The peak was 3,382,341 kB and
+3,369,064 kB for the executable, 2,986,542 kB and 2,982,217 kB for the venv,
+1.13 times as much, and the machine's available memory fell by up to
+6.9 GiB during the job.
 
 ## Linting
 
@@ -834,8 +1056,9 @@ to root and to another user.
 files (`ruff check`) and checks their format (`ruff format --check`), ty
 checks their types, and shellcheck checks the shell scripts of `tests/`
 together with the files they source (`shellcheck -x tests/*.sh
-tests/stubs/*`), so `tests/smoke.sh` with `tests/lib.sh`, and the stand-ins
-of `tests/stubs/`. The Makefile pins
+tests/containers/*.sh tests/stubs/*`), so `tests/smoke.sh` with
+`tests/lib.sh`, the scripts of the container suite and of the scale job, and
+the stand-ins of `tests/stubs/`. The Makefile pins
 each tool in `RUFF_VERSION`, `TY_VERSION` and `SHELLCHECK_PY_VERSION` (the
 PyPI package shellcheck-py, which ships shellcheck) and runs it with `uvx`:
 uv fetches each version from PyPI at its first use, and nothing has to be
@@ -846,7 +1069,9 @@ fetched collections, `build/` and `dist/`, are not checked.
 ty resolves the imports in the venv of `ansible-galaxy`, which `make lint`
 makes first when it is missing, and takes the Python version from it. pytest
 is not in that venv, so in the test files `tests/test_*.py` ty does not report
-an import it cannot resolve. `collection.py` is a script with inline
+an import it cannot resolve. Nor are the libraries of the extra `collections`,
+which the venv is made without, so neither does ty in
+`tests/smoke/libraries.py`. `collection.py` is a script with inline
 metadata, which ty checks in an environment of its own; `extra-paths` in
 `ty.toml` lets it find `collection_text.py` beside it. ruff gets the version
 from `app/.python-version` through the Makefile.

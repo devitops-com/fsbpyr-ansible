@@ -1,0 +1,6 @@
+- name: A task that is still running when the signal arrives
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Sleep
+      ansible.builtin.command: sleep 60

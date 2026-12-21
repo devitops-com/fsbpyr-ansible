@@ -12,3 +12,11 @@ include = ["tests/test_*.py", "tests/conftest.py"]
 
 [overrides.rules]
 import-not-found = "ignore"
+
+# Nor are the libraries of the extra "collections": tests/smoke/libraries.py imports them in the
+# executable, which "make smoke" runs it with.
+[[overrides]]
+include = ["tests/smoke/libraries.py"]
+
+[overrides.rules]
+import-not-found = "ignore"

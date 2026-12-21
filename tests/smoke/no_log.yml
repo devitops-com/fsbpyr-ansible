@@ -1,0 +1,7 @@
+- name: A failing task with no_log
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Fail with a secret among the arguments
+      ansible.builtin.command: /bin/false smoke-secret-value
+      no_log: true

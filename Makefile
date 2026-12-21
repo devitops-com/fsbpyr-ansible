@@ -20,7 +20,8 @@ UVX := env UV_PYTHON_DOWNLOADS=never uvx
 PYTHON_VERSION := $(strip $(file <app/.python-version))
 RUFF_TARGET := py$(subst .,,$(PYTHON_VERSION))
 
-TARGETS := build smoke lint pytest check clean collection-add collection-update collection-remove
+TARGETS := build smoke lint pytest reproducible check images containers scale clean collection-add \
+	collection-update collection-remove
 .PHONY: $(TARGETS)
 
 build: $(COLLECTIONS)
@@ -51,7 +52,8 @@ lint: build/galaxy/venv/bin/ansible-galaxy
 	$(UVX) ruff@$(RUFF_VERSION) check --target-version $(RUFF_TARGET)
 	$(UVX) ruff@$(RUFF_VERSION) format --check --target-version $(RUFF_TARGET)
 	$(UVX) ty@$(TY_VERSION) check
-	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck -x tests/*.sh tests/stubs/*
+	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck -x tests/*.sh \
+		tests/containers/*.sh tests/stubs/*
 
 # The tests of tests/ get the Python libraries that the header of collection.py names, on the
 # Python of app/.python-version, and the root on sys.path, so that they import its scripts. They
@@ -61,8 +63,30 @@ pytest:
 		pytest@$(PYTEST_VERSION) -p no:cacheprovider --rootdir=. -o pythonpath=. \
 		--junitxml=build/pytest/junit.xml tests
 
+# A second build of the same files, into build/reproducible, must give the same bytes as dist/.
+reproducible: build
+	$(BUILD_ENV) $(FSBPYR) build app -o build/reproducible/fsbpyr-ansible
+	@sha256sum dist/fsbpyr-ansible build/reproducible/fsbpyr-ansible
+	@test "$$(sha256sum <dist/fsbpyr-ansible)" = "$$(sha256sum <build/reproducible/fsbpyr-ansible)"
+
 # Everything that runs on this machine, the gate before a commit.
-check: lint pytest smoke
+check: lint pytest smoke reproducible
+
+# The images of the container suite, the one target that needs a registry or Debian's mirror:
+# podman fetches each public image that is missing, and builds the one of
+# tests/containers/Containerfile when its tag is missing. An image that is there is never updated.
+images:
+	tests/containers.sh images
+
+# tests/smoke.sh and the other checks of tests/containers.sh in containers of those images, without
+# a network.
+containers: build
+	tests/containers.sh
+
+# 100 hosts at once, the memory of the executable against the venv's, and a new build of the
+# executable while a play runs; in no other target, as it needs about 7 GB of free memory.
+scale: build
+	FSBPYR="$(FSBPYR)" tests/scale.sh
 
 # collection.py through make: make collection-add NAME=ansible.netcommon [VERSION=8.8.1] [DRY_RUN=1]
 # Any DRY_RUN but an empty one is a dry run. The three variables stay out of the environment of

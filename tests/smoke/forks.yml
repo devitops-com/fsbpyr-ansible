@@ -1,0 +1,6 @@
+- name: Eight hosts at once, each module a copy of the executable
+  hosts: local
+  gather_facts: false
+  tasks:
+    - name: Sleep
+      ansible.builtin.command: sleep 2

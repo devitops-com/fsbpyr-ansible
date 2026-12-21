@@ -1,0 +1,7 @@
+- name: A variable that ansible-vault encrypt_string encrypted
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The variable has its plain value
+      ansible.builtin.assert:
+        that: smoke_secret == 'the plain value'

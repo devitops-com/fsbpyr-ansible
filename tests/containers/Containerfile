@@ -1,0 +1,17 @@
+# The image of tests/containers.sh for SSH and become: Debian 12 with sshd, sudo, a Python for
+# the modules of a host reached over SSH, and two users. "make images" builds it, tagged with the
+# start of the SHA-256 of this file, so that a changed file gets a new image.
+FROM docker.io/library/debian:12
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server openssh-client sudo python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ssh-keygen -A \
+    && mkdir -p /run/sshd
+# Test fixtures, not secrets: the user target, its password and its sudo rule exist only in this
+# image, whose containers tests/containers.sh runs without a network, with sshd on loopback, for
+# tests/containers/ssh.sh, which logs in with this password. nohome is a user without a home.
+RUN useradd --create-home --shell /bin/bash target \
+    && echo 'target:smoke-throwaway-password' | chpasswd \
+    && echo 'target ALL=(ALL) ALL' >/etc/sudoers.d/target \
+    && chmod 0440 /etc/sudoers.d/target \
+    && useradd --home-dir /nonexistent --no-create-home --shell /bin/sh nohome

@@ -91,8 +91,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   versions the Makefile pins. uvx fetches them from PyPI at their first use.
 - `make pytest` runs the tests of `tests/lib.sh`, `tests/expected.py`,
   `collection_text.py` and `collection.py` with pytest, at the version the
-  Makefile pins. `make check` runs `make lint`, `make pytest` and
-  `make smoke`.
+  Makefile pins, and `tests/test_docs.py`, which checks that `README.md` and
+  `CHANGELOG.md` state the versions that `app/uv.lock` and `collections.yml`
+  pin. `make check` runs `make lint`, `make pytest`, `make smoke` and
+  `make reproducible`.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.
@@ -101,3 +103,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `requirements.txt`. ttp is unpacked into the cache at its first import,
   because it reads files next to its own module, so the parser
   `ansible.utils.ttp` works.
+- `make smoke` also checks the usage of `fsbpyr-ansible`, a Python file and
+  a program on a pipe run by it, a link of another name, that `PYTHONPATH`
+  and `PYTHONWARNINGS` have no effect, the exit statuses of a failed task, a
+  playbook that is no YAML, a wrong vault password and SIGINT, four first
+  starts into one empty cache, the restoring of a file changed in the cache,
+  a play with 8 forks at the default limit of copies and at
+  `FSBPYR_MAX_INSTANCES=4`, the `ansible.cfg` of a world-writable directory,
+  `no_log`, `encrypt_string` with a vault ID, `rekey` to a password script,
+  `ansible-console`, a collection of `ANSIBLE_COLLECTIONS_PATH` before the
+  packed one, modules of community.crypto, the doc fragment of
+  community.library_inventory_filtering_v1 and a call of each Python
+  library of `app/pyproject.toml`: 88 checks with the current collections.
+- `make smoke` fails for a collection of `collections.yml` that no check of
+  `tests/smoke.sh` runs a plugin of, and for a Python library of
+  `app/pyproject.toml` that `tests/smoke/libraries.py` does not call, with a
+  line that names the file to edit. `collection.py add` ends with a failed
+  `make smoke`, its changes left in place, until a check of the collection
+  and a call of each library it brings are written.
+- `make reproducible` builds the executable a second time and fails when the
+  two files differ.
+- `make containers` runs `tests/containers.sh`, which runs `tests/smoke.sh`
+  with podman and without a network in Debian 12, Ubuntu 24.04, UBI 9
+  minimal and SLE BCI 15.7, as root and as `nobody`, and in Debian 12 with a
+  read-only root. It checks that these images have no Python, and that a
+  start without a writable cache, with the cache on a `noexec` mount,
+  without `libgcc_s.so.1`, on musl and on glibc 2.28 fails with its status
+  and line. In an image of its own, `tests/containers/ssh.sh` runs Ansible
+  over SSH by key and by password, with pipelining and with become through
+  sudo. Without podman or an image the suite exits with status 2.
+- `make images` fetches each image of the container suite that podman does
+  not have, and builds the one of `tests/containers/Containerfile` when its
+  tag, taken from the file's SHA-256, is missing. It never updates an image
+  that is there.
+- `make scale` runs `tests/scale.sh`, which no other target runs: a play on
+  100 hosts at once, two such plays at once, a peak of memory at most 1.3
+  times that of the same play in the venv, and a new build of the
+  executable that starts, and is moved over a copy of the old one, while a
+  play runs. It needs about 7 GB of free memory, and stops before its
+  checks with less than 8 GiB available.
