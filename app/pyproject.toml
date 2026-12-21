@@ -2,7 +2,14 @@
 name = "fsbpyr-ansible"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["ansible-core==2.22.1"]
+dependencies = [
+    "ansible-core==2.22.1",
+    "jsonschema>=4.26.0",
+    "netaddr>=0.10.1",
+    "textfsm>=2.1.2",
+    "ttp>=0.10.1",
+    "xmltodict>=1.1.1",
+]
 
 [project.scripts]
 ansible = "fsbpyr_ansible:adhoc"

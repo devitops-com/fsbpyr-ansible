@@ -12,3 +12,5 @@ collections:
   # required by community.docker and community.general; listed so that its version is pinned
   - name: community.library_inventory_filtering_v1
     version: 1.1.5
+  - name: ansible.utils
+    version: 6.1.1

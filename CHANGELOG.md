@@ -43,3 +43,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.
+- The collection ansible.utils 6.1.1, packed into the executable, with the
+  Python libraries jsonschema, textfsm, ttp, xmltodict and netaddr from its
+  `requirements.txt`.
