@@ -1,7 +1,14 @@
 """Fixtures shared by the tests of collection_text.py and collection.py: the files that the tool
-edits, as they were at HEAD f464fec with app/pyproject.toml migrated to the extra "collections",
-the packages of app/uv.lock, and what Ansible Galaxy serves for the collections they list. They
-are copies, so that a test keeps its meaning when the repository's own files change."""
+edits, as they were at HEAD f464fec with app/pyproject.toml migrated to the extra "collections"
+and with the first collections.sha256, the packages of app/uv.lock, and what Ansible Galaxy
+serves for the collections they list. They are copies, so that a test keeps its meaning when the
+repository's own files change. And git, for the tests that make repositories."""
+
+import os
+import shutil
+import subprocess
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +29,24 @@ collections:
     version: 1.1.5
   - name: ansible.utils
     version: 6.1.1
+"""
+
+# What the build first fetched from Galaxy for those collections
+COLLECTIONS_SHA256 = """\
+eee7305c743f018a8afc4390d4b6c7bb22fa406545f3387c5de5e8bba58ad73b  ansible/posix/FILES.json
+1824aa70a8d190a17680471554c0d6db16bb6bc3dda10e9f85c57adbe93c5bab  ansible/posix/MANIFEST.json
+b62a489d0c02f0b7b630f3afd0c340940fb6ba6af80f4ed5c27744614affb609  ansible/utils/FILES.json
+20b4e50f65b1421d495b1e3e15ba1080ce4756389b64af1a4a491f10a1747622  ansible/utils/MANIFEST.json
+fc1da396dd7cfb3155d984c4a94b96d97fb15af750a998b27bf4a40010984eed  community/crypto/FILES.json
+ca9c1a010c52d9be66fde0f4347f2076f16d54c5c60283f7aa500f61520234ad  community/crypto/MANIFEST.json
+acabee575e1f33c02ea20bd0573d62b4d67ae3d420c1969096443b8a48c763cb  community/docker/FILES.json
+7a18ba96618216575c0067ef0bf4141214355607bbee349483b16f057fca699a  community/docker/MANIFEST.json
+d9ac90b2eeae7f92aa143d5e5824382e151ccd8ba7b68f1c977daf082872732d  community/general/FILES.json
+2f36138955c924f30ab6aa643721c5104f3e795672de621953f9693860ec0014  community/general/MANIFEST.json
+d091b2f604ef4325c79f7d8da416c91c03686fabdfec30360e5b7c05c5f91f80  \
+community/library_inventory_filtering_v1/FILES.json
+54250b53c47a747513146ea8c2b01260d0c69d6ded09b27929fb7c1a6e624168  \
+community/library_inventory_filtering_v1/MANIFEST.json
 """
 
 PYPROJECT_TOML = """\
@@ -150,6 +175,12 @@ def collections_yml() -> str:
 
 
 @pytest.fixture
+def collections_sha256() -> str:
+    """collections.sha256: the SHA-256 of FILES.json and MANIFEST.json of the six collections."""
+    return COLLECTIONS_SHA256
+
+
+@pytest.fixture
 def pyproject_toml() -> str:
     """app/pyproject.toml with the libraries of ansible.utils in the extra "collections"."""
     return PYPROJECT_TOML
@@ -183,3 +214,38 @@ def docker_ee_requirements() -> str:
 def locked_packages() -> dict[str, str]:
     """By name, the version of each package of app/uv.lock."""
     return dict(LOCKED)
+
+
+@pytest.fixture
+def git() -> Callable[..., str]:
+    """git(DIRECTORY, ARGUMENT..., environment=VARIABLES) runs git in DIRECTORY and gives its
+    output. It runs without the configuration of the user and of the system, with fixed names of
+    author and committer, and without the caller's variables named GIT_*, such as the GIT_DIR of
+    a hook; VARIABLES are added to its environment. The tests that use it are skipped without
+    git."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    inherited = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    own = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    def run(directory: Path, *arguments: str, environment: Mapping[str, str] | None = None) -> str:
+        done = subprocess.run(
+            ["git", *arguments],
+            cwd=directory,
+            env=inherited | own | dict(environment or {}),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0, f"git {' '.join(arguments)}: {done.stderr}"
+        return done.stdout
+
+    return run

@@ -178,6 +178,73 @@ other_name() {
         expect "[core $CORE]" "$WORK/another-name" ansible --version
 }
 
+# reports_the_build: fsbpyr-ansible-version, which writes nothing on stderr, names the project
+# and a version, the commit or that it is unknown, whether the tree was modified, and the versions
+# of seven parts of the runtime; and what "make build" recorded is what it reports: the commit,
+# its source, or no source where the record names none or one with characters other than
+# [0-9A-Za-z._-], whether the tree was modified, and the fsbpyr and the uv of the build
+reports_the_build() {
+    local first='^fsbpyr-ansible [0-9]+\.[0-9]+\.[0-9]+$' line recorded='' reported
+    local record=$ROOT/app/fsbpyr_ansible/build-record.txt
+    streams "$DIST/fsbpyr-ansible-version" && [[ ! -s $WORK/stderr ]] || return
+    [[ $(head -n 1 "$WORK/stdout") =~ $first ]] || return
+    [[ $(grep -Ec '^commit ([0-9a-f]{40}|unknown)$' "$WORK/stdout") -eq 1 ]] || return
+    [[ $(grep -Ec '^modified (no|yes|unknown)$' "$WORK/stdout") -eq 1 ]] || return
+    [[ $(grep -Ec '^runtime [a-z]+ [0-9]' "$WORK/stdout") -eq 7 ]] || return
+    if grep -Eq '^commit [0-9a-f]{40}$' "$record"; then
+        recorded=$(sed -En '/^source [0-9A-Za-z._-]+$/p' "$record")
+    fi
+    reported=$(sed -n '/^source /p' "$WORK/stdout")
+    [[ $reported == "$recorded" ]] ||
+        { echo "source: reported \"$reported\", recorded \"$recorded\""; return 1; }
+    while read -r line; do
+        case $line in
+            "commit "[0-9a-f]* | "modified "*) ;;
+            "fsbpyr "* | "uv "*) line="built-with $line" ;;
+            *) continue ;;
+        esac
+        grep -Fxq "$line" "$WORK/stdout" || { echo "not reported: $line"; return 1; }
+    done <"$record"
+}
+
+# pinned_only: each distribution that fsbpyr-ansible-version lists is one that app/uv.lock pins,
+# at that version, ansible-core among them, and the collections it lists are those of
+# collections.yml, each at the version that the file pins, where it pins one
+pinned_only() {
+    local kind name version listed=0
+    "$DIST/fsbpyr-ansible-version" >"$WORK/version" || return
+    cat "$WORK/version"
+    while read -r kind name version; do
+        case $kind in
+            distribution)
+                grep -Fxq "distribution $name $version" <<<"$pinned" ||
+                    { echo "not pinned by app/uv.lock: $name $version"; return 1; }
+                ;;
+            collection)
+                grep -Fxq -e "collection $name $version" -e "collection $name" <<<"$pinned" ||
+                    { echo "not pinned by collections.yml: $name $version"; return 1; }
+                listed=$((listed + 1))
+                ;;
+        esac
+    done <"$WORK/version"
+    grep -Fxq "distribution ansible-core $CORE" "$WORK/version" ||
+        { echo "ansible-core $CORE is not listed"; return 1; }
+    [[ $listed -eq ${#COLLECTIONS[@]} ]] ||
+        { echo "$listed collections listed, collections.yml has ${#COLLECTIONS[@]}"; return 1; }
+}
+
+# version_forms: fsbpyr-ansible-version in the named form prints what its link prints, and given
+# an argument, a Python file, it shows its usage, exits with status 2 and runs nothing
+version_forms() {
+    local linked named
+    linked=$("$DIST/fsbpyr-ansible-version") &&
+        named=$("$DIST/fsbpyr-ansible" fsbpyr-ansible-version) || return
+    printf '%s\n' "$named"
+    [[ $named == "$linked" ]] || { echo "the named form printed another report"; return 1; }
+    usage_shown "$DIST/fsbpyr-ansible-version" "$ROOT/tests/expected.py" &&
+        grep -q '^usage: fsbpyr-ansible-version' "$WORK/stderr"
+}
+
 # python_variables COMMAND...: COMMAND ignores the PYTHON* variables, as fsbpyr isolates the
 # embedded Python: a sitecustomize.py on PYTHONPATH does not run, PYTHONWARNINGS=error is no error
 python_variables() {
@@ -397,6 +464,11 @@ check "fsbpyr-ansible PATH: runs the Python file" \
 check "fsbpyr-ansible with a pipe on stdin: runs the program" piped_program
 check "a link of another name: the usage under its name, and the commands" other_name
 check "each command given a Python file: none runs it" no_file_run "${COMMANDS[@]}"
+# the tenth command, which says what the executable was built from and holds
+check "fsbpyr-ansible-version: what the build recorded" reports_the_build
+check "fsbpyr-ansible-version: only what app/uv.lock and collections.yml pin" pinned_only
+check "fsbpyr-ansible fsbpyr-ansible-version, and given an argument: the usage, status 2" \
+    version_forms
 check "ansible --version: PYTHONPATH and PYTHONWARNINGS ignored" \
     python_variables "$DIST/ansible" --version
 check "ansible --version: the ansible package in the cache, the executable as the Python" \

@@ -1,0 +1,10 @@
+#!/bin/sh
+# A stand-in for fsbpyr in the tests of the Makefile, first on PATH. "fsbpyr --version" prints
+# 9.9.9-standin, as the record of a build reads it; any other call fails.
+set -eu
+if [ "$*" = --version ]; then
+    echo 9.9.9-standin
+    exit
+fi
+echo "the stand-in of fsbpyr stands in for --version only, not for: fsbpyr $*" >&2
+exit 3

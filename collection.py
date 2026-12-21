@@ -6,10 +6,11 @@
 # [tool.uv]
 # python-downloads = "never"
 # ///
-"""Adds, updates or removes a collection of Ansible Galaxy: collections.yml, the Python libraries
-of the collections' requirements.txt in app/pyproject.toml, app/uv.lock and CHANGELOG.md. It shows
-the changes and asks before it writes, then builds and runs "make smoke". It never commits. See
-"Adding, updating and removing a collection" in README.md.
+"""Adds, updates or removes a collection of Ansible Galaxy: collections.yml, the checksums of the
+collections in collections.sha256, the Python libraries of their requirements.txt in
+app/pyproject.toml, app/uv.lock and CHANGELOG.md. It shows the changes and asks before it writes,
+then builds and runs "make smoke". It never commits. See "Adding, updating and removing a
+collection" in README.md.
 
     ./collection.py add    NAMESPACE.COLLECTION [--version X.Y.Z] [--dry-run]
     ./collection.py update NAMESPACE.COLLECTION [--version X.Y.Z] [--dry-run]
@@ -17,6 +18,7 @@ the changes and asks before it writes, then builds and runs "make smoke". It nev
 """
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -40,6 +42,7 @@ from collection_text import (
     Entry,
     Failure,
     Manifest,
+    changed_content,
     changelog_entries,
     check_request,
     diff,
@@ -51,7 +54,10 @@ from collection_text import (
     parse_requirement,
     plan_collections,
     read_collections,
+    read_sums,
     stranded,
+    sum_paths,
+    sums_text,
     with_collections,
     with_entries,
     with_libraries,
@@ -61,11 +67,12 @@ PROG = Path(__file__).name
 ROOT = Path(__file__).resolve().parent
 
 COLLECTIONS_YML = Path("collections.yml")
+COLLECTIONS_SHA256 = Path("collections.sha256")
 PYPROJECT_TOML = Path("app/pyproject.toml")
 UV_LOCK = Path("app/uv.lock")
 CHANGELOG_MD = Path("CHANGELOG.md")
 # The files the tool edits, in the order it writes them
-FILES = (COLLECTIONS_YML, PYPROJECT_TOML, UV_LOCK, CHANGELOG_MD)
+FILES = (COLLECTIONS_YML, COLLECTIONS_SHA256, PYPROJECT_TOML, UV_LOCK, CHANGELOG_MD)
 FILES_LISTED = listing([str(file) for file in FILES])
 UNDO = "git checkout -- " + " ".join(map(str, FILES))
 LEFT = f"the changes are left in place. To undo them:\n  {UNDO}"
@@ -75,8 +82,6 @@ GALAXY_ENV = {
     "ANSIBLE_HOME": str(ROOT / "build/galaxy/home"),
     "ANSIBLE_LOCAL_TEMP": str(ROOT / "build/galaxy/tmp"),
 }
-# The collections that the build fetches, as the Makefile names them
-BUILT = "app/fsbpyr_ansible/ansible_collections"
 CLOSING = (
     'app/uv.lock and CHANGELOG.md are not shown: they follow from "uv lock", which runs only'
     ' after the answer "y".'
@@ -98,8 +103,9 @@ class Request:
 @dataclass(frozen=True)
 class Staged:
     """A run as far as the resolve makes it, before the lock: the entries of collections.yml
-    before and after, the requirements of the final collections, the new texts of collections.yml
-    and app/pyproject.toml, the notes of the plan, and the fetched collections."""
+    before and after, the requirements of the final collections, the new texts of collections.yml,
+    collections.sha256 and app/pyproject.toml, the notes of the plan, and the fetched
+    collections."""
 
     listed: Sequence[Entry]
     final: Sequence[Entry]
@@ -170,9 +176,10 @@ def packages(lock: str) -> dict[str, str]:
 
 
 def checked(old: Mapping[Path, str], request: Request) -> list[Entry]:
-    """Step 2: the entries of collections.yml, when the four files are in the form that the tool
+    """Step 2: the entries of collections.yml, when the five files are in the form that the tool
     edits and the request fits them; else Failure, before any tool runs."""
     listed = read_collections(old[COLLECTIONS_YML])
+    read_sums(old[COLLECTIONS_SHA256], [entry.name for entry in listed])
     check_request(request.operation, request.name, listed)
     with_libraries(old[PYPROJECT_TOML], {})
     with_entries(old[CHANGELOG_MD], {})
@@ -315,19 +322,48 @@ def notes(
     return lines
 
 
+def content_sums(fetched: Path, names: Sequence[str]) -> dict[str, str]:
+    """The SHA-256 of the FILES.json and the MANIFEST.json of each of the collections NAMES in the
+    FETCHED tree, by path, as collections.sha256 records them."""
+    return {
+        path: hashlib.sha256((fetched / path).read_bytes()).hexdigest()
+        for name in names
+        for path in sum_paths(name)
+    }
+
+
+def new_sums(recorded: str, listed: Sequence[Entry], final: Sequence[Entry], fetched: Path) -> str:
+    """Step 6: the new collections.sha256, for the FINAL collections as fetched. A collection that
+    the run keeps at its version must have the content that the RECORDED text, collections.sha256,
+    records; else Failure."""
+    sums = content_sums(fetched, [entry.name for entry in final])
+    before = {entry.name: entry.version for entry in listed}
+    kept = {entry.name: entry.version for entry in final if before.get(entry.name) == entry.version}
+    if changed := changed_content(read_sums(recorded, list(before)), sums, list(kept)):
+        pins = listing([f"{name} {kept[name]}" for name in changed])
+        raise Failure(
+            f"Ansible Galaxy served other content for {pins} than {COLLECTIONS_SHA256} records;"
+            " nothing was changed"
+        )
+    return sums_text(sums)
+
+
 def stage(
     request: Request, old: Mapping[Path, str], listed: list[Entry], version: str | None, work: Path
 ) -> Staged:
-    """Steps 5 and 6: resolves the candidate list, plans the entries of collections.yml and
-    regenerates the extra "collections" from the requirements.txt of the final collections."""
+    """Steps 5 and 6: resolves the candidate list, plans the entries of collections.yml, records
+    the content of the final collections and regenerates the extra "collections" from their
+    requirements.txt."""
     fetched = resolve(candidate(old[COLLECTIONS_YML], listed, request.name, version), work)
     final = plan_collections(listed, read_manifests(fetched), request.operation, request.name)
+    sums = new_sums(old[COLLECTIONS_SHA256], listed, final, fetched)
     read = {
         entry.name: read_requirements(collection_directory(fetched, entry.name)) for entry in final
     }
     requirements = {name: kept for name, (kept, _) in read.items()}
     texts = {
         COLLECTIONS_YML: with_collections(old[COLLECTIONS_YML], final),
+        COLLECTIONS_SHA256: sums,
         PYPROJECT_TOML: with_libraries(old[PYPROJECT_TOML], libraries(requirements)),
     }
     staged = Staged(listed, final, requirements, texts, [], fetched)
@@ -342,10 +378,10 @@ def print_lines(lines: Sequence[str]) -> None:
 
 
 def print_plan(old: Mapping[Path, str], staged: Staged) -> None:
-    """Step 7: the diffs of collections.yml and app/pyproject.toml, the notes and the line that
-    says what follows from the lock."""
+    """Step 7: the diffs of collections.yml, collections.sha256 and app/pyproject.toml, the notes
+    and the line that says what follows from the lock."""
     print("The changes:")
-    for path in (COLLECTIONS_YML, PYPROJECT_TOML):
+    for path in (COLLECTIONS_YML, COLLECTIONS_SHA256, PYPROJECT_TOML):
         print_lines(diff(str(path), old[path], staged.texts[path]))
     print_lines(staged.notes)
     print(CLOSING)
@@ -388,7 +424,7 @@ def print_lock_summary(changes: Sequence[str]) -> None:
 def locked_texts(old: Mapping[Path, str], staged: Staged, work: Path) -> dict[Path, str]:
     """Step 9, after the answer: locks, refuses a lock without a package of fs-packages, which
     fsbpyr would refuse to build, and makes the entries of CHANGELOG.md. Prints the summary of the
-    lock and the diff of CHANGELOG.md, and returns the new texts of the four files."""
+    lock and the diff of CHANGELOG.md, and returns the new texts of the five files."""
     pyproject = staged.texts[PYPROJECT_TOML]
     new_lock = lock(pyproject, old[UV_LOCK], work)
     before, after = packages(old[UV_LOCK]), packages(new_lock)
@@ -416,7 +452,7 @@ def restore(path: Path, text: str) -> None:
 
 
 def apply(old: Mapping[Path, str], new: Mapping[Path, str]) -> None:
-    """Step 10: writes the files whose text changes, in the order of FILES, unless one of the four
+    """Step 10: writes the files whose text changes, in the order of FILES, unless one of the five
     is no longer as the run read it, as when another run wrote it in the meantime. When a write
     fails or a signal comes, the files written so far get their old texts back, with the signals
     ignored so that a second one cannot stop that."""
@@ -443,31 +479,11 @@ def apply(old: Mapping[Path, str], new: Mapping[Path, str]) -> None:
     print(f"Wrote {listing([str(path) for path in written])}.")
 
 
-def fetch_differences(resolved: Path, built: Path, names: Sequence[str]) -> list[str]:
-    """How the BUILT tree differs from the RESOLVED one for the collections NAMES: one missing, one
-    more, or another MANIFEST.json, which holds the checksum of FILES.json, and so of every file."""
-    manifests = built.glob("*/*/MANIFEST.json")
-    found = {f"{path.parent.parent.name}.{path.parent.name}" for path in manifests}
-    differences = [f"{name} is missing" for name in names if name not in found]
-    differences += [f"{name} is not in collections.yml" for name in sorted(found - set(names))]
-    for name in (name for name in names if name in found):
-        manifest = (collection_directory(built, name) / "MANIFEST.json").read_bytes()
-        if manifest != (collection_directory(resolved, name) / "MANIFEST.json").read_bytes():
-            differences.append(f"{name} has another MANIFEST.json")
-    return differences
-
-
-def finish(staged: Staged) -> None:
-    """Step 11: the build fetches the collections of the new collections.yml, which must be the
-    tree that the plan was made from, then "make smoke" builds and tests the executable. A failure
-    or a signal leaves the changes in place."""
+def finish() -> None:
+    """Step 11: "make smoke" builds and tests the executable. Its build fetches the collections of
+    the new collections.yml and stops when they are not those that the new collections.sha256
+    records. A failure or a signal leaves the changes in place."""
     try:
-        run(["make", "--no-print-directory", BUILT])
-        names = [entry.name for entry in staged.final]
-        if differences := fetch_differences(staged.fetched, Path(BUILT), names):
-            raise Failure(
-                f"the build's fetch differs from the plan: {', '.join(differences)}; {LEFT}"
-            )
         run(["make", "smoke"])
     except subprocess.CalledProcessError as error:
         raise Failure(f"make {error.cmd[-1]} {failed(error)}; {LEFT}") from None
@@ -504,7 +520,7 @@ def main() -> None:
         if not confirmed():
             raise Failure("nothing was changed")
         apply(old, locked_texts(old, staged, work))
-        finish(staged)
+        finish()
 
 
 def failed(error: subprocess.CalledProcessError) -> str:

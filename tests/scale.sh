@@ -27,12 +27,12 @@ if [[ ${available:-0} -lt $MEMORY_KB ]]; then
     exit 2
 fi
 # The new build, before isolate, with the caller's home, where fsbpyr and uv keep their caches: the
-# app without the collections and with one line more, so that its runtime in the cache is another
-# one. As the Makefile's BUILD_ENV, without the release key of the shell, and with FSBPYR split
-# into words as the Makefile splits it.
+# app's modules without the collections and with one line more, so that its runtime in the cache
+# is another one. As the Makefile's BUILD_ENV, without the release key of the shell, and with
+# FSBPYR split into words as the Makefile splits it.
 mkdir -p "$WORK/app/fsbpyr_ansible" "$WORK/new"
 cp "$ROOT/app/pyproject.toml" "$ROOT/app/uv.lock" "$ROOT/app/.python-version" "$WORK/app/"
-cp "$ROOT/app/fsbpyr_ansible/__init__.py" "$WORK/app/fsbpyr_ansible/"
+cp "$ROOT/app/fsbpyr_ansible/"*.py "$WORK/app/fsbpyr_ansible/"
 echo "# the new build of tests/scale.sh" >>"$WORK/app/fsbpyr_ansible/__init__.py"
 read -ra fsbpyr <<<"${FSBPYR:-fsbpyr}"
 if ! env -u FSBPYR_RELEASE_KEY_FILE -u FSBPYR_RELEASE_PASSPHRASE_FILE -u FSBPYR_SIGNING_KEY \

@@ -252,6 +252,124 @@ def test_with_collections_refuses_a_text_in_another_form() -> None:
         collection_text.with_collections("collections: []\n", [Entry("a.b", "1.0.0")])
 
 
+FILTERING = "community.library_inventory_filtering_v1"
+
+
+def test_sum_paths_are_the_files_json_and_the_manifest_json_of_a_collection() -> None:
+    assert collection_text.sum_paths(FILTERING) == (
+        "community/library_inventory_filtering_v1/FILES.json",
+        "community/library_inventory_filtering_v1/MANIFEST.json",
+    )
+
+
+# The sums of two collections, in the order of their paths, and their lines in collections.sha256
+SUMS = {
+    "ansible/posix/FILES.json": "0" * 64,
+    "ansible/posix/MANIFEST.json": "1" * 64,
+    "community/library_inventory_filtering_v1/FILES.json": "a" * 64,
+    "community/library_inventory_filtering_v1/MANIFEST.json": "f" * 64,
+}
+SUMS_TEXT = "".join(f"{sum_}  {path}\n" for path, sum_ in SUMS.items())
+SUMS_NAMES = ["ansible.posix", FILTERING]
+
+
+def test_sums_text_writes_a_line_of_sha256sum_per_file_in_the_order_of_the_paths() -> None:
+    assert collection_text.sums_text(dict(reversed(SUMS.items()))) == SUMS_TEXT
+
+
+def test_read_sums_reads_what_sums_text_writes() -> None:
+    assert collection_text.read_sums(SUMS_TEXT, SUMS_NAMES) == SUMS
+
+
+def test_the_record_of_the_six_collections_reads_and_writes_back(
+    collections_sha256: str, collections_yml: str
+) -> None:
+    for record, listing in (
+        (collections_sha256, collections_yml),
+        ((ROOT / "collections.sha256").read_text(), (ROOT / "collections.yml").read_text()),
+    ):
+        names = [entry.name for entry in collection_text.read_collections(listing)]
+        assert collection_text.sums_text(collection_text.read_sums(record, names)) == record
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "0" * 63 + "  ansible/utils/FILES.json",
+        "A" * 64 + "  ansible/utils/FILES.json",
+        "0" * 64 + " ansible/utils/FILES.json",
+        "0" * 64 + "  ansible/utils/plugins/FILES.json",
+        "0" * 64 + "  ansible/utils/GALAXY.yml",
+        "0" * 64 + "  ansible/utils/FILES.json\r",
+        "# a comment",
+        "",
+    ],
+    ids=[
+        "a short sum",
+        "capitals",
+        "one space",
+        "a deeper path",
+        "another file",
+        "a carriage return",
+        "a comment",
+        "a blank line",
+    ],
+)
+def test_read_sums_refuses_a_line_that_is_no_line_of_sha256sum_for_the_two_files(
+    line: str,
+) -> None:
+    message = f"collections.sha256: {line!r} is no line of sha256sum for a FILES.json or a"
+    with pytest.raises(Failure, match=f"^{re.escape(message)} MANIFEST.json$"):
+        collection_text.read_sums(SUMS_TEXT + line + "\n", SUMS_NAMES)
+
+
+DIFFERS = "collections.sha256 does not record the collections of collections.yml: "
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "message"),
+    [
+        (SUMS_TEXT, [*SUMS_NAMES, "ansible.utils"], "lines missing for ansible.utils"),
+        (
+            SUMS_TEXT.replace("0" * 64 + "  ansible/posix/FILES.json\n", ""),
+            SUMS_NAMES,
+            "lines missing for ansible.posix",
+        ),
+        (
+            SUMS_TEXT,
+            ["ansible.posix"],
+            f"lines for {FILTERING}, which collections.yml does not list",
+        ),
+        (
+            SUMS_TEXT,
+            ["ansible.posix", "ansible.utils"],
+            f"lines missing for ansible.utils; lines for {FILTERING}, which collections.yml"
+            " does not list",
+        ),
+        ("", ["ansible.posix"], "lines missing for ansible.posix"),
+    ],
+    ids=["a collection without lines", "one line less", "an unlisted one", "both", "empty"],
+)
+def test_read_sums_wants_the_two_lines_of_each_listed_collection_and_no_other(
+    text: str, names: list[str], message: str
+) -> None:
+    with pytest.raises(Failure, match=f"^{re.escape(DIFFERS + message)}$"):
+        collection_text.read_sums(text, names)
+
+
+def test_read_sums_refuses_a_path_recorded_twice() -> None:
+    line = "1" * 64 + "  ansible/posix/MANIFEST.json\n"
+    message = "collections.sha256 records ansible/posix/MANIFEST.json twice"
+    with pytest.raises(Failure, match=f"^{re.escape(message)}$"):
+        collection_text.read_sums(SUMS_TEXT + line, SUMS_NAMES)
+
+
+def test_changed_content_names_the_collections_with_a_sum_that_differs() -> None:
+    fetched = SUMS | {f"{FILTERING.replace('.', '/')}/MANIFEST.json": "e" * 64}
+    assert collection_text.changed_content(SUMS, fetched, SUMS_NAMES) == [FILTERING]
+    assert collection_text.changed_content(SUMS, SUMS, SUMS_NAMES) == []
+
+
 @pytest.mark.parametrize(
     ("operation", "name", "message"),
     [
@@ -273,7 +391,6 @@ def test_check_request_lets_the_others_pass(operation: str, name: str) -> None:
     collection_text.check_request(operation, name, HEAD_ENTRIES)
 
 
-FILTERING = "community.library_inventory_filtering_v1"
 Served = Mapping[str, tuple[str, tuple[str, ...]]]
 
 

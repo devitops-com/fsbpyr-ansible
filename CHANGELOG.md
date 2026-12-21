@@ -37,7 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - cryptography's `DSA is deprecated` warning, which ansible-core triggers at
   every command start, is not shown. Other warnings are.
 - `make build` writes the executable and one link per command to `dist/`. It
-  needs fsbpyr 0.35.0 or later, uv and make.
+  needs fsbpyr 0.35.0 or later, uv, make and coreutils, and git in a clone.
 - `app/.python-version` chooses the CPython minor version, 3.14, of the
   executable and of the venv in which the build runs `ansible-galaxy`.
 - The collections ansible.posix 2.2.2, community.crypto 3.7.0,
@@ -51,17 +51,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Its modules and inventory plugin for swarms, nodes, configs and secrets
   need the Docker SDK for Python, which is not inside.
 - `collections.yml` lists the packed collections. `make build` fetches them
-  from Ansible Galaxy when the file or `app/uv.lock` changes.
+  from Ansible Galaxy when the file, `collections.sha256` or `app/uv.lock`
+  changes.
 - `collection.py add|update|remove NAME [--version X.Y.Z] [--dry-run]` adds
   a collection to `collections.yml`, pins a listed one at another release or
   removes one, with the collections that it requires or that nothing
   requires any more. It pins the version given or the newest, and the other
-  pins do not move. It shows the changes to `collections.yml` and
-  `app/pyproject.toml` and asks; after the answer `y` it runs `uv lock`,
-  shows the changes to `app/uv.lock` and the entries here, writes the four
-  files and runs `make smoke`. It does not commit. `make collection-add`,
-  `make collection-update` and `make collection-remove` start it with
-  `NAME`, `VERSION` and `DRY_RUN`.
+  pins do not move. It shows the changes to `collections.yml`,
+  `collections.sha256` and `app/pyproject.toml` and asks; after the answer
+  `y` it runs `uv lock`, shows the changes to `app/uv.lock` and the entries
+  here, writes the five files and runs `make smoke`. It does not commit.
+  `make collection-add`, `make collection-update` and
+  `make collection-remove` start it with `NAME`, `VERSION` and `DRY_RUN`.
 - The Python libraries of the `requirements.txt` of the packed collections
   are the extra `collections` of `app/pyproject.toml`, which `collection.py`
   writes anew on every run and fsbpyr packs. `dependencies` holds
@@ -90,10 +91,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of `tests/` with shellcheck, together with the files they source, at the
   versions the Makefile pins. uvx fetches them from PyPI at their first use.
 - `make pytest` runs the tests of `tests/lib.sh`, `tests/expected.py`,
-  `collection_text.py` and `collection.py` with pytest, at the version the
-  Makefile pins, and `tests/test_docs.py`, which checks that `README.md` and
-  `CHANGELOG.md` state the versions that `app/uv.lock` and `collections.yml`
-  pin. `make check` runs `make lint`, `make pytest`, `make smoke` and
+  `collection_text.py`, `collection.py`, `app/fsbpyr_ansible/version.py`,
+  `release.py` and the fetch of the collections and the record of a build
+  in the Makefile with pytest, at the version the Makefile pins, and
+  `tests/test_docs.py`, which checks that `README.md` and `CHANGELOG.md`
+  state the versions that `app/uv.lock` and `collections.yml` pin, and that
+  the install loop of `README.md` links every command.
+  `make check` runs `make lint`, `make pytest`, `make smoke` and
   `make reproducible`.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
@@ -113,8 +117,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `no_log`, `encrypt_string` with a vault ID, `rekey` to a password script,
   `ansible-console`, a collection of `ANSIBLE_COLLECTIONS_PATH` before the
   packed one, modules of community.crypto, the doc fragment of
-  community.library_inventory_filtering_v1 and a call of each Python
-  library of `app/pyproject.toml`: 88 checks with the current collections.
+  community.library_inventory_filtering_v1, a call of each Python library
+  of `app/pyproject.toml` and the output of `fsbpyr-ansible-version`: 91
+  checks with the current collections.
 - `make smoke` fails for a collection of `collections.yml` that no check of
   `tests/smoke.sh` runs a plugin of, and for a Python library of
   `app/pyproject.toml` that `tests/smoke/libraries.py` does not call, with a
@@ -142,3 +147,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   executable that starts, and is moved over a copy of the old one, while a
   play runs. It needs about 7 GB of free memory, and stops before its
   checks with less than 8 GiB available.
+- `collections.sha256` records the SHA-256 of `FILES.json` and
+  `MANIFEST.json` of each packed collection, and so of each of its files,
+  which `ansible-galaxy` checks against `FILES.json`. When the collections
+  fetched from Ansible Galaxy differ from it, `make build` puts nothing into
+  the app and stops with status 2 and one line; `build/galaxy/fetched.sha256`
+  shows the difference. `collection.py` writes the file, and refuses a run in
+  which Galaxy serves other content for a pin that the run keeps.
+- `fsbpyr-ansible-version`, a tenth command, prints the project's version,
+  the commit, its name by the annotated tags, whether the work tree was
+  modified, each packed distribution and collection with its version, the
+  fsbpyr and uv that built the file, and the versions of CPython and the
+  libraries that fsbpyr embeds. `make build` records the source and the
+  tools in `app/fsbpyr_ansible/build-record.txt`; a tree from `git archive`
+  takes the commit and the tag from `archived-commit.txt`.
+- `make audit` runs pip-audit, at the version the Makefile pins, on the
+  distributions that `app/uv.lock` pins, and asks PyPI for their known
+  vulnerabilities. It is not part of `make check`.
+- `make release` checks that the work tree is clean, on `main`, at the
+  annotated tag `vX.Y.Z` of the version in `app/pyproject.toml`, and that
+  `CHANGELOG.md` has the section of that version, dated as the tag, below
+  an empty `## [Unreleased]`. It then fetches the collections anew, runs
+  `make check` and `make containers`, and writes to `build/release` the
+  notes of the release and the list of what the build packs, as its
+  `fsbpyr-ansible-version` prints it, unless the build does not report the
+  tag, the commit and `modified no`. It changes no tracked file, makes no
+  tag, pushes and publishes nothing, and prints the commands that do.
+- `SECURITY.md` says how to report a vulnerability privately, that only the
+  latest release is supported, how a fix reaches an executable that each
+  user builds, and what the build verifies and what it does not.
+- The README says what a release is: the annotated tag `vX.Y.Z`, its
+  section here and one attached list of what a build from the tag packs;
+  no executable is published. It gives the steps of a release and what its
+  version numbers promise, how to build a release and compare the build
+  with its list, and how the pins are kept current.
+- The README has notes on the cache of a service, a cron job or a
+  container, on upgrading an executable by renaming a new file over it, on
+  the cache trees of earlier builds, and on what is not supported: Windows
+  hosts, programs that import the `ansible` package, musl, glibc below 2.34
+  and other machines than x86-64.

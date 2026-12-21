@@ -2,7 +2,8 @@
 
     fsbpyr-ansible tests/expected.py ROOT
 
-prints "core VERSION", the ansible-core version of ROOT/app/uv.lock, then one line
+prints "core VERSION", the ansible-core version of ROOT/app/uv.lock, one line
+"distribution NAME VERSION" per package that the lock takes from a registry, then one line
 "collection NAME [VERSION]" per collection of ROOT/collections.yml. The executable under test
 runs it, so that tests/smoke.sh needs no other Python. On a failure it prints one line on stderr
 and exits with status 1.
@@ -27,6 +28,13 @@ def core_version(lock: Path) -> str:
     if len(versions) != 1:
         raise ValueError(f"{lock}: lists ansible-core {len(versions)} times, not once")
     return versions[0]
+
+
+def distributions(lock: Path) -> list[tuple[str, str]]:
+    """The name and version of every package that the uv lock file LOCK takes from a registry:
+    all but the project itself."""
+    packages = tomllib.loads(lock.read_text()).get("package", [])
+    return [(p["name"], p["version"]) for p in packages if "registry" in p.get("source", {})]
 
 
 def collections(requirements: Path) -> list[tuple[str, str | None]]:
@@ -57,7 +65,9 @@ def collections(requirements: Path) -> list[tuple[str, str | None]]:
 if __name__ == "__main__":
     root = Path(sys.argv[1])
     try:
-        lines = [f"core {core_version(root / 'app/uv.lock')}"]
+        lock = root / "app/uv.lock"
+        lines = [f"core {core_version(lock)}"]
+        lines += [f"distribution {name} {version}" for name, version in distributions(lock)]
         for name, version in collections(root / "collections.yml"):
             lines.append(f"collection {name} {version or ''}".rstrip())
     except (OSError, ValueError, KeyError, yaml.YAMLError) as error:

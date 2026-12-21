@@ -1,8 +1,9 @@
 """collection.py as the maintainer runs it: a process in a root of its own, with copies of
-collection.py and collection_text.py, fixture versions of the four files that it edits, and the
+collection.py and collection_text.py, fixture versions of the five files that it edits, and the
 stand-ins of tests/stubs/ for make, uv and ansible-galaxy, which log their arguments and do what
-the test asks of them. Each test checks the exit status, the output, the four files and the log."""
+the test asks of them. Each test checks the exit status, the output, the five files and the log."""
 
+import hashlib
 import json
 import os
 import re
@@ -21,14 +22,19 @@ import pytest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 STUBS = REPOSITORY / "tests/stubs"
-FILES = ("collections.yml", "app/pyproject.toml", "app/uv.lock", "CHANGELOG.md")
+FILES = (
+    "collections.yml",
+    "collections.sha256",
+    "app/pyproject.toml",
+    "app/uv.lock",
+    "CHANGELOG.md",
+)
 FILTERING = "community.library_inventory_filtering_v1"
 
 # The commands that the tool runs, as the stand-ins log them, with its temporary directory as WORK
 VENV = "make --no-print-directory build/galaxy/venv/bin/ansible-galaxy"
 RESOLVE = "ansible-galaxy collection install --no-cache -r WORK/requirements.yml -p WORK/fetched"
 LOCK = "uv lock --project WORK/app"
-FETCH = "make --no-print-directory app/fsbpyr_ansible/ansible_collections"
 SMOKE = "make smoke"
 
 
@@ -46,19 +52,22 @@ DRY_RUN = "Dry run: nothing was changed.\n"
 DONE = "Done: review the changes with git diff; nothing is committed.\n"
 LEFT = (
     "the changes are left in place. To undo them:\n"
-    "  git checkout -- collections.yml app/pyproject.toml app/uv.lock CHANGELOG.md\n"
+    "  git checkout -- collections.yml collections.sha256 app/pyproject.toml app/uv.lock"
+    " CHANGELOG.md\n"
 )
 
 
 @dataclass(frozen=True)
 class Served:
-    """A collection as Galaxy serves it: its version, the collections it requires, and the text of
-    its requirements.txt and of its meta/ee-requirements.txt, None for a file it lacks."""
+    """A collection as Galaxy serves it: its version, the collections it requires, the text of
+    its requirements.txt and of its meta/ee-requirements.txt, None for a file it lacks, and the
+    files that its FILES.json lists."""
 
     version: str
     dependencies: tuple[str, ...] = ()
     requirements: str | None = None
     ee_requirements: str | None = None
+    files: tuple[str, ...] = ()
 
 
 def write_tree(directory: Path, collections: Mapping[str, Served]) -> Path:
@@ -75,11 +84,23 @@ def write_tree(directory: Path, collections: Mapping[str, Served]) -> Path:
             "dependencies": {needed: ">=1.0.0" for needed in served.dependencies},
         }
         (collection / "MANIFEST.json").write_text(json.dumps({"collection_info": info}))
+        listed = [{"name": file, "ftype": "file"} for file in served.files]
+        (collection / "FILES.json").write_text(json.dumps({"files": listed, "format": 1}))
         if served.requirements is not None:
             (collection / "requirements.txt").write_text(served.requirements)
         if served.ee_requirements is not None:
             (collection / "meta/ee-requirements.txt").write_text(served.ee_requirements)
     return directory
+
+
+def record(collections: Mapping[str, Served]) -> str:
+    """collections.sha256 for COLLECTIONS: the SHA-256 of the FILES.json and the MANIFEST.json
+    that write_tree writes for each, a line of sha256sum per file, by path."""
+    with tempfile.TemporaryDirectory() as directory:
+        written = write_tree(Path(directory), collections)
+        files = sorted(written.glob("*/*/*.json"))
+        sums = {str(file.relative_to(written)): hashlib.sha256(file.read_bytes()) for file in files}
+    return "".join(f"{sum_.hexdigest()}  {path}\n" for path, sum_ in sorted(sums.items()))
 
 
 def lock_text(packages: Mapping[str, str]) -> str:
@@ -112,7 +133,7 @@ class Root:
         return self.scratch / "tmp"
 
     def texts(self) -> dict[str, str]:
-        """The four files that the tool edits, by path, as they are."""
+        """The five files that the tool edits, by path, as they are."""
         return {file: (self.path / file).read_text(encoding="utf-8", newline="") for file in FILES}
 
 
@@ -130,14 +151,17 @@ def root(
     pyproject_toml: str,
     changelog_md: str,
     locked_packages: dict[str, str],
+    listed: dict[str, Served],
 ) -> Root:
-    """A root with the two scripts, the four files, app/.python-version and the stand-ins."""
+    """A root with the two scripts, the five files, app/.python-version and the stand-ins; its
+    collections.sha256 records the six collections as Galaxy serves them."""
     made = Root(tmp_path / "root", tmp_path / "scratch")
     made.path.mkdir()
     for script in ("collection.py", "collection_text.py"):
         shutil.copy(REPOSITORY / script, made.path / script)
     texts = {
         "collections.yml": collections_yml,
+        "collections.sha256": record(listed),
         "app/pyproject.toml": pyproject_toml,
         "app/uv.lock": lock_text(locked_packages),
         "CHANGELOG.md": changelog_md,
@@ -178,17 +202,15 @@ def stubs(
     *,
     newest: Mapping[str, Served] | None = None,
     fetched: Mapping[str, Served] | None = None,
-    built: Mapping[str, Served] | None = None,
     lock: Mapping[str, str] | None = None,
     **variables: str,
 ) -> dict[str, str]:
     """The settings of the stand-ins: the collections that Galaxy serves to the probe (NEWEST) and
-    to the resolve (FETCHED), those that the build fetches (BUILT, else FETCHED), the packages of
-    the lock that uv writes (none: the lock stays), and VARIABLES such as STUB_FAIL."""
+    to the resolve (FETCHED), the packages of the lock that uv writes (none: the lock stays), and
+    VARIABLES such as STUB_FAIL."""
     settings = {
         "STUB_NEWEST": tree(root, newest or {}),
         "STUB_FETCHED": tree(root, fetched or {}),
-        "STUB_BUILT": tree(root, (fetched if built is None else built) or {}),
     }
     if lock is not None:
         path = Path(tempfile.mkdtemp(prefix="lock-", dir=root.scratch)) / "uv.lock"
@@ -270,7 +292,6 @@ def adding(
     root: Root,
     listed: Mapping[str, Served],
     locked: Mapping[str, str],
-    built: Mapping[str, Served] | None = None,
     **variables: str,
 ) -> dict[str, str]:
     """The settings of the stand-ins for the add of x.y."""
@@ -278,17 +299,19 @@ def adding(
         root,
         newest={"x.y": X_Y},
         fetched={**listed, "x.y": X_Y, "z.w": Z_W},
-        built=built,
         lock={**locked, **NEW_PACKAGES},
         **variables,
     )
 
 
-def added(before: Mapping[str, str], locked: Mapping[str, str]) -> dict[str, str]:
-    """The four files after the add of x.y."""
+def added(
+    before: Mapping[str, str], listed: Mapping[str, Served], locked: Mapping[str, str]
+) -> dict[str, str]:
+    """The five files after the add of x.y."""
     pyproject = before["app/pyproject.toml"]
     return {
         "collections.yml": before["collections.yml"] + ADDED_ENTRIES,
+        "collections.sha256": record({**listed, "x.y": X_Y, "z.w": Z_W}),
         "app/pyproject.toml": pyproject.replace(
             '    "jsonschema",', ADDED_LIBRARIES + '    "jsonschema",'
         ),
@@ -302,7 +325,7 @@ def added(before: Mapping[str, str], locked: Mapping[str, str]) -> dict[str, str
     [((), [probe("x.y")]), (("--version", "1.0.0"), [])],
     ids=["newest", "version given"],
 )
-def test_add_answered_y_writes_the_four_files_after_the_six_commands(
+def test_add_answered_y_writes_the_five_files_after_the_five_commands(
     root: Root,
     listed: dict[str, Served],
     locked_packages: dict[str, str],
@@ -313,8 +336,8 @@ def test_add_answered_y_writes_the_four_files_after_the_six_commands(
     done = run(root, adding(root, listed, locked_packages), "add", "x.y", *arguments, answer="y\n")
     assert done.status == 0, done.stderr
     assert done.stderr == ""
-    assert root.texts() == added(before, locked_packages)
-    assert done.commands == [VENV, *probed, RESOLVE, LOCK, FETCH, SMOKE]
+    assert root.texts() == added(before, listed, locked_packages)
+    assert done.commands == [VENV, *probed, RESOLVE, LOCK, SMOKE]
     assert (
         root.kept.read_text() == before["collections.yml"] + "  - name: x.y\n    version: 1.0.0\n"
     )
@@ -328,7 +351,7 @@ def test_yes_is_also_an_answer_y(
     before = root.texts()
     done = run(root, adding(root, listed, locked_packages), "add", "x.y", answer=answer)
     assert done.status == 0, done.stderr
-    assert root.texts() == added(before, locked_packages)
+    assert root.texts() == added(before, listed, locked_packages)
 
 
 def test_the_plan_comes_before_the_question_and_the_lock_after_it(
@@ -339,6 +362,8 @@ def test_the_plan_comes_before_the_question_and_the_lock_after_it(
     positions = [
         out.index("The changes:\n--- collections.yml\n+++ collections.yml\n"),
         out.index("+  # required by x.y; listed so that its version is pinned\n"),
+        out.index("--- collections.sha256\n+++ collections.sha256\n"),
+        out.index("  x/y/MANIFEST.json\n+"),
         out.index("--- app/pyproject.toml\n+++ app/pyproject.toml\n"),
         out.index('+    "foo>=1",  # x.y\n'),
         out.index(CLOSING),
@@ -351,7 +376,7 @@ def test_the_plan_comes_before_the_question_and_the_lock_after_it(
     assert positions == sorted(positions)
 
 
-REMOVE_DOCKER_PLAN = """\
+REMOVE_DOCKER_YML = """\
 The changes:
 --- collections.yml
 +++ collections.yml
@@ -366,9 +391,21 @@ The changes:
 +  # required by community.general; listed so that its version is pinned
    - name: community.library_inventory_filtering_v1
      version: 1.1.5
+"""
+REMOVE_DOCKER_NOTE = """\
 Not touched: "dependencies" of app/pyproject.toml (ansible-core, requests); remove by hand what\
  only community.docker needed.
 """
+
+
+def remove_docker_sums(listed: Mapping[str, Served]) -> str:
+    """The diff of collections.sha256 in the plan of the removal of community.docker: its two
+    lines, the 7th and the 8th of the record, with two lines of context on each side."""
+    lines = record(listed).splitlines(keepends=True)
+    assert all("  community/docker/" in line for line in lines[6:8])
+    hunk = [f" {line}" for line in lines[4:6]] + [f"-{line}" for line in lines[6:8]]
+    hunk += [f" {line}" for line in lines[8:10]]
+    return "--- collections.sha256\n+++ collections.sha256\n@@ -5,6 +5,4 @@\n" + "".join(hunk)
 
 
 def test_a_dry_run_of_remove_prints_the_plan_and_changes_nothing(
@@ -377,7 +414,8 @@ def test_a_dry_run_of_remove_prints_the_plan_and_changes_nothing(
     before = root.texts()
     done = run(root, stubs(root, fetched=listed), "remove", "community.docker", "--dry-run")
     assert (done.status, done.stderr) == (0, "")
-    assert done.stdout == REMOVE_DOCKER_PLAN + CLOSING + DRY_RUN
+    plan = REMOVE_DOCKER_YML + remove_docker_sums(listed) + REMOVE_DOCKER_NOTE
+    assert done.stdout == plan + CLOSING + DRY_RUN
     assert done.commands == [VENV, RESOLVE]
     assert root.texts() == before
 
@@ -411,6 +449,7 @@ def test_a_dry_run_needs_galaxy_only_and_shows_no_lock(
     done = run(root, stubs(root, newest=newest, fetched=fetched), *arguments, "--dry-run")
     assert (done.status, done.stderr) == (0, "")
     assert done.stdout.startswith("The changes:\n--- collections.yml\n")
+    assert "\n--- collections.sha256\n+++ collections.sha256\n" in done.stdout
     assert done.stdout.endswith(CLOSING + DRY_RUN)
     assert QUESTION not in done.stdout
     assert "app/uv.lock\n" not in done.stdout
@@ -452,13 +491,14 @@ def test_update_regenerates_the_extra_and_records_the_libraries(
     pinned = before["collections.yml"].replace("    version: 6.1.1\n", "    version: 6.2.0\n")
     assert root.texts() == {
         "collections.yml": pinned,
+        "collections.sha256": record({**listed, "ansible.utils": UTILS_6_2}),
         "app/pyproject.toml": before["app/pyproject.toml"].replace(
             '    "textfsm",  # ansible.utils\n', '    "pyparsing",  # ansible.utils\n'
         ),
         "app/uv.lock": lock_text(lock),
         "CHANGELOG.md": before["CHANGELOG.md"] + UPDATED_CHANGELOG,
     }
-    assert done.commands == [VENV, probe("ansible.utils"), RESOLVE, LOCK, FETCH, SMOKE]
+    assert done.commands == [VENV, probe("ansible.utils"), RESOLVE, LOCK, SMOKE]
     assert root.kept.read_text() == pinned
     assert "app/uv.lock\n  add     pyparsing 3.3\n  remove  textfsm 2.1.2\n" in done.stdout
 
@@ -495,13 +535,13 @@ def test_remove_takes_its_orphan_and_its_libraries_and_undoes_an_add(
     assert run(root, adding(root, listed, locked_packages), "add", "x.y", answer="y\n").status == 0
     after_add = root.texts()
     fetched = {**listed, "x.y": X_Y, "z.w": Z_W}
-    settings = stubs(root, fetched=fetched, built=listed, lock=locked_packages)
+    settings = stubs(root, fetched=fetched, lock=locked_packages)
     done = run(root, settings, "remove", "x.y", answer="y\n")
     assert done.status == 0, done.stderr
-    assert done.commands == [VENV, RESOLVE, LOCK, FETCH, SMOKE]
+    assert done.commands == [VENV, RESOLVE, LOCK, SMOKE]
     assert root.kept.read_text() == after_add["collections.yml"]
     end = root.texts()
-    assert {file: end[file] for file in FILES[:3]} == {file: start[file] for file in FILES[:3]}
+    assert {file: end[file] for file in FILES[:4]} == {file: start[file] for file in FILES[:4]}
     assert end["CHANGELOG.md"] == after_add["CHANGELOG.md"] + (
         "\n### Removed\n\n"
         "- The collection x.y 1.0.0, no longer packed into the executable.\n"
@@ -585,6 +625,23 @@ def test_a_removal_that_takes_an_fs_package_out_of_the_lock_is_refused_after_the
             ("add", "x.y"),
             "collections.yml: 'utf-8' codec can't decode byte 0xff",
         ),
+        (
+            "collections.sha256",
+            "  community/library_inventory_filtering_v1/MANIFEST.json\n",
+            "  community/library_inventory_filtering_v1/MANIFEST.json\n# a comment\n",
+            ("add", "x.y"),
+            "collections.sha256: '# a comment' is no line of sha256sum for a FILES.json or a"
+            " MANIFEST.json\n",
+        ),
+        (
+            "collections.sha256",
+            "  ansible/posix/",
+            "  ansible/posiz/",
+            ("update", "ansible.utils"),
+            "collections.sha256 does not record the collections of collections.yml: lines"
+            " missing for ansible.posix; lines for ansible.posiz, which collections.yml does not"
+            " list\n",
+        ),
     ],
     ids=[
         "collections.yml in another form",
@@ -595,6 +652,8 @@ def test_a_removal_that_takes_an_fs_package_out_of_the_lock_is_refused_after_the
         "no Unreleased",
         "a lock that is no TOML",
         "not UTF-8",
+        "collections.sha256 in another form",
+        "collections.sha256 of other collections",
     ],
 )
 def test_a_file_that_the_tool_cannot_edit_stops_it_before_any_tool(
@@ -680,44 +739,20 @@ def test_a_tool_that_fails_before_the_writes_leaves_the_files_as_they_were(
     assert root.texts() == before
 
 
-ANOTHER = "the build's fetch differs from the plan: "
-
-
-@pytest.mark.parametrize(
-    ("fail", "change", "message"),
-    [
-        (
-            "collections",
-            {},
-            "make app/fsbpyr_ansible/ansible_collections failed with exit status 2",
-        ),
-        (
-            "",
-            {"ansible.posix": Served("2.2.2", ("x.y",))},
-            f"{ANOTHER}ansible.posix has another MANIFEST.json",
-        ),
-        ("", {"z.w": None}, f"{ANOTHER}z.w is missing"),
-        ("", {"q.q": Served("1.0.0")}, f"{ANOTHER}q.q is not in collections.yml"),
-    ],
-    ids=["the fetch fails", "another manifest", "one less", "one more"],
-)
-def test_a_build_that_fails_or_fetches_another_tree_stops_before_the_smoke_test(
-    root: Root,
-    listed: dict[str, Served],
-    locked_packages: dict[str, str],
-    fail: str,
-    change: dict[str, Served | None],
-    message: str,
+def test_other_content_for_a_pin_that_the_run_keeps_stops_it_before_the_plan(
+    root: Root, listed: dict[str, Served]
 ) -> None:
     before = root.texts()
-    built = {**listed, "x.y": X_Y, "z.w": Z_W} | change
-    kept = {name: served for name, served in built.items() if served is not None}
-    settings = adding(root, listed, locked_packages, built=kept, STUB_FAIL=fail)
-    done = run(root, settings, "add", "x.y", answer="y\n")
-    assert done.status == 1
-    assert done.stderr.endswith(f"collection.py: {message}; {LEFT}")
-    assert done.commands == [VENV, probe("x.y"), RESOLVE, LOCK, FETCH]
-    assert root.texts() == added(before, locked_packages)
+    posix = Served("2.2.2", requirements="", files=("plugins/modules/other.py",))
+    fetched = {**listed, "ansible.posix": posix, "x.y": X_Y, "z.w": Z_W}
+    done = run(root, stubs(root, newest={"x.y": X_Y}, fetched=fetched), "add", "x.y")
+    assert (done.status, done.stdout) == (1, "")
+    assert done.stderr == (
+        "collection.py: Ansible Galaxy served other content for ansible.posix 2.2.2 than"
+        " collections.sha256 records; nothing was changed\n"
+    )
+    assert done.commands == [VENV, probe("x.y"), RESOLVE]
+    assert root.texts() == before
 
 
 def test_a_failed_smoke_test_leaves_the_changes_and_says_how_to_undo_them(
@@ -729,8 +764,8 @@ def test_a_failed_smoke_test_leaves_the_changes_and_says_how_to_undo_them(
     assert done.status == 1
     assert done.stderr.endswith(f"\ncollection.py: make smoke failed with exit status 2; {LEFT}")
     assert DONE not in done.stdout
-    assert done.commands == [VENV, probe("x.y"), RESOLVE, LOCK, FETCH, SMOKE]
-    assert root.texts() == added(before, locked_packages)
+    assert done.commands == [VENV, probe("x.y"), RESOLVE, LOCK, SMOKE]
+    assert root.texts() == added(before, listed, locked_packages)
 
 
 def signalled(
@@ -781,11 +816,11 @@ def test_a_signal_while_a_tool_runs_ends_the_run_and_leaves_the_files(
 @pytest.mark.parametrize(
     ("step", "signum", "status"),
     [
-        ("collections", signal.SIGTERM, 143),
+        ("smoke", signal.SIGTERM, 143),
         ("smoke", signal.SIGINT, 130),
         ("smoke", signal.SIGHUP, 129),
     ],
-    ids=["SIGTERM at the fetch", "SIGINT at make smoke", "SIGHUP at make smoke"],
+    ids=["SIGTERM", "SIGINT", "SIGHUP"],
 )
 def test_a_signal_after_the_writes_leaves_the_changes_and_says_how_to_undo_them(
     root: Root,
@@ -799,7 +834,7 @@ def test_a_signal_after_the_writes_leaves_the_changes_and_says_how_to_undo_them(
     settings = adding(root, listed, locked_packages, STUB_HANG=step)
     message = f"collection.py: interrupted; {LEFT}"
     assert signalled(root, settings, signum, "y\n") == (status, message)
-    assert root.texts() == added(before, locked_packages)
+    assert root.texts() == added(before, listed, locked_packages)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write a read-only file")
@@ -812,7 +847,8 @@ def test_a_write_that_fails_puts_back_the_files_written_before_it(
     assert done.status == 1
     assert done.stderr == (
         "collection.py: [Errno 13] Permission denied: 'CHANGELOG.md'; collections.yml,"
-        " app/pyproject.toml, app/uv.lock and CHANGELOG.md are as they were\n"
+        " collections.sha256, app/pyproject.toml, app/uv.lock and CHANGELOG.md are as they"
+        " were\n"
     )
     assert done.commands == [VENV, probe("x.y"), RESOLVE, LOCK]
     assert root.texts() == before
@@ -897,7 +933,7 @@ def test_the_tool_works_in_its_own_directory_wherever_it_is_started(
         root, adding(root, listed, locked_packages), "add", "x.y", answer="y\n", cwd=elsewhere
     )
     assert done.status == 0, done.stderr
-    assert root.texts() == added(before, locked_packages)
+    assert root.texts() == added(before, listed, locked_packages)
     assert list(elsewhere.iterdir()) == []
 
 

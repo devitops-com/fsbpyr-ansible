@@ -1,9 +1,14 @@
 #!/bin/sh
-# A stand-in for uv in the tests of collection.py, first on PATH. It appends its arguments to
-# $STUB_LOG. "uv lock --project DIR" wants pyproject.toml, uv.lock and .python-version in DIR and
-# UV_PYTHON_DOWNLOADS=never, then puts the lock $STUB_LOCK, when it is set, in place of
+# A stand-in for uv in the tests of collection.py and of the Makefile, first on PATH. "uv --version"
+# prints "uv 9.9.9 (stand-in)", as the record of a build reads it. Otherwise it appends its
+# arguments to $STUB_LOG. "uv lock --project DIR" wants pyproject.toml, uv.lock and .python-version
+# in DIR and UV_PYTHON_DOWNLOADS=never, then puts the lock $STUB_LOCK, when it is set, in place of
 # DIR/uv.lock. With "lock" in $STUB_FAIL it fails as uv does on a resolution without a solution.
 set -eu
+if [ "$*" = --version ]; then
+    echo "uv 9.9.9 (stand-in)"
+    exit
+fi
 echo "uv $*" >>"${STUB_LOG:?}"
 if [ "${UV_PYTHON_DOWNLOADS:-}" != never ]; then
     echo "the stand-in of uv: UV_PYTHON_DOWNLOADS is not \"never\"" >&2

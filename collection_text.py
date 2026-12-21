@@ -1,7 +1,7 @@
-"""The text of the files that collection.py edits: collections.yml, app/pyproject.toml,
-app/uv.lock and CHANGELOG.md, read and written anew. Nothing here reads a file, starts a process or
-uses the network, so that every case can be tested without them. See "Adding, updating and
-removing a collection" in README.md.
+"""The text of the files that collection.py edits: collections.yml, collections.sha256,
+app/pyproject.toml, app/uv.lock and CHANGELOG.md, read and written anew. Nothing here reads a file,
+starts a process or uses the network, so that every case can be tested without them. See "Adding,
+updating and removing a collection" in README.md.
 """
 
 import difflib
@@ -172,6 +172,60 @@ def with_collections(text: str, wanted: Sequence[Entry]) -> str:
     listed = {block.entry.name for block in blocks}
     appended = [line for entry in wanted if entry.name not in listed for line in entry_lines(entry)]
     return "\n".join([*written, *lines[position:], *appended]) + "\n"
+
+
+# A line of collections.sha256: the SHA-256 of the FILES.json or the MANIFEST.json of a collection,
+# as sha256sum prints it, which the Makefile's fetch rule compares with what it fetched
+SUM_LINE = re.compile(r"([0-9a-f]{64})  ([a-z0-9_]+/[a-z0-9_]+/(?:FILES|MANIFEST)\.json)")
+SUMS_FAILURE = "collections.sha256 does not record the collections of collections.yml: "
+
+
+def sum_paths(name: str) -> tuple[str, str]:
+    """The paths of the two files of the collection NAME that collections.sha256 records."""
+    directory = name.replace(".", "/")
+    return f"{directory}/FILES.json", f"{directory}/MANIFEST.json"
+
+
+def read_sums(text: str, names: Sequence[str]) -> dict[str, str]:
+    """The sums of collections.sha256 by path; Failure for a line that is not a line of sha256sum
+    for a FILES.json or a MANIFEST.json, and unless the text records the two files of each of
+    NAMES, the collections of collections.yml, once and nothing else."""
+    sums: dict[str, str] = {}
+    lines = text.removesuffix("\n").split("\n") if text else []
+    for line in lines:
+        if not (match := SUM_LINE.fullmatch(line)):
+            raise Failure(
+                f"collections.sha256: {line!r} is no line of sha256sum for a FILES.json or a"
+                " MANIFEST.json"
+            )
+        if match[2] in sums:
+            raise Failure(f"collections.sha256 records {match[2]} twice")
+        sums[match[2]] = match[1]
+    wanted = {path for name in names for path in sum_paths(name)}
+    missing = [name for name in names if not set(sum_paths(name)) <= sums.keys()]
+    others = sorted({path.rpartition("/")[0].replace("/", ".") for path in sums.keys() - wanted})
+    parts = [f"lines missing for {listing(missing)}"] if missing else []
+    if others:
+        parts.append(f"lines for {listing(others)}, which collections.yml does not list")
+    if parts:
+        raise Failure(SUMS_FAILURE + "; ".join(parts))
+    return sums
+
+
+def sums_text(sums: Mapping[str, str]) -> str:
+    """The text of collections.sha256 for SUMS by path: a line of sha256sum per file, in the
+    order of the paths, which is that of the bytes, as "LC_ALL=C sort" orders them."""
+    return "".join(f"{sums[path]}  {path}\n" for path in sorted(sums))
+
+
+def changed_content(
+    recorded: Mapping[str, str], fetched: Mapping[str, str], names: Sequence[str]
+) -> list[str]:
+    """The collections of NAMES whose FILES.json or MANIFEST.json has another sum in FETCHED than
+    in RECORDED."""
+    return [
+        name for name in names if any(recorded.get(p) != fetched.get(p) for p in sum_paths(name))
+    ]
 
 
 def check_request(operation: str, name: str, listed: Sequence[Entry]) -> None:

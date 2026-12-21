@@ -5,34 +5,72 @@ BUILD_ENV := env -u FSBPYR_RELEASE_KEY_FILE -u FSBPYR_RELEASE_PASSPHRASE_FILE -u
 
 # The collections of collections.yml are fetched into the app's package, which the executable packs.
 COLLECTIONS := app/fsbpyr_ansible/ansible_collections
+# The lines of collections.sha256 for the collections below the working directory.
+COLLECTION_SUMS := LC_ALL=C sha256sum */*/FILES.json */*/MANIFEST.json | LC_ALL=C sort -k 2
+# What "make build" records about the source and the tools of a build, packed with the app's
+# package for fsbpyr-ansible-version.
+RECORD := app/fsbpyr_ansible/build-record.txt
 # ansible-galaxy of the locked ansible-core, in a venv of its own; it writes nothing outside build/.
 GALAXY_ENV := env UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=$(CURDIR)/build/galaxy/venv \
 	ANSIBLE_HOME=$(CURDIR)/build/galaxy/home ANSIBLE_LOCAL_TEMP=$(CURDIR)/build/galaxy/tmp
 
-# The linters of "make lint" and the pytest of "make pytest", pinned; uvx fetches each version
-# from PyPI on first use.
+# The linters of "make lint", the pytest of "make pytest" and the pip-audit of "make audit",
+# pinned; uvx fetches each version from PyPI on first use.
 RUFF_VERSION := 0.17.8
 TY_VERSION := 1.5.0
 SHELLCHECK_PY_VERSION := 0.12.0.1
 PYTEST_VERSION := 9.2.0
+PIP_AUDIT_VERSION := 2.10.1
 UVX := env UV_PYTHON_DOWNLOADS=never uvx
 # The Python version of app/.python-version; ruff checks for it, which it names py314 for 3.14.
 PYTHON_VERSION := $(strip $(file <app/.python-version))
 RUFF_TARGET := py$(subst .,,$(PYTHON_VERSION))
 
-TARGETS := build smoke lint pytest reproducible check images containers scale clean collection-add \
-	collection-update collection-remove
-.PHONY: $(TARGETS)
+TARGETS := build smoke lint pytest reproducible check images containers scale audit release clean \
+	collection-add collection-update collection-remove
+.PHONY: $(TARGETS) $(RECORD)
 
-build: $(COLLECTIONS)
+build: $(COLLECTIONS) $(RECORD)
 	$(BUILD_ENV) $(FSBPYR) build app -o dist/fsbpyr-ansible
 
-# Fetched again when the list or the lock changes; a fetch that fails leaves no directory behind.
-$(COLLECTIONS): collections.yml app/uv.lock build/galaxy/venv/bin/ansible-galaxy
-	rm -rf $@ build/galaxy/fetched
+# Written anew at every build: the commit, its name by the annotated tags, and whether "git
+# status" shows a change or a file that git does not know, also where status.showUntrackedFiles
+# would hide it; then the fsbpyr and the uv that build. A tree without .git, as one unpacked
+# from an archive, has what "git archive" wrote into archived-commit.txt, and whether it was
+# modified since is not known. git reads the repository of this directory, not one that the
+# caller's GIT_DIR and the like name, as in a git hook.
+$(RECORD):
+	@{ if [ -e .git ]; then \
+		unset $$(git rev-parse --local-env-vars); \
+		echo "commit $$(git rev-parse HEAD)"; \
+		echo "source $$(git describe 2>/dev/null)"; \
+		if changes=$$(git status --porcelain --untracked-files=normal); then \
+			if [ -z "$$changes" ]; then echo "modified no"; else echo "modified yes"; fi; \
+		fi; \
+	else \
+		cat archived-commit.txt; \
+	fi; \
+	echo "fsbpyr $$($(FSBPYR) --version)"; \
+	echo "uv $$(uv --version | cut -d' ' -f2)"; } >$@
+
+# Fetched again when the list, its checksums or the lock change. What was fetched must be what
+# collections.sha256 records, the SHA-256 of FILES.json and MANIFEST.json of each collection: no
+# collection more, none less, none with other content. ansible-galaxy checked every file against
+# its FILES.json when it installed. A fetch that fails, or fails this check, leaves no directory
+# behind in the app.
+$(COLLECTIONS): collections.yml collections.sha256 app/uv.lock build/galaxy/venv/bin/ansible-galaxy
+	rm -rf $@ build/galaxy/fetched build/galaxy/fetched.sha256
 	mkdir -p build/galaxy/fetched/ansible_collections
 	$(GALAXY_ENV) build/galaxy/venv/bin/ansible-galaxy collection install --no-cache \
 		-r collections.yml -p build/galaxy/fetched
+	cd build/galaxy/fetched/ansible_collections && \
+		$(COLLECTION_SUMS) >$(CURDIR)/build/galaxy/fetched.sha256
+	@[ "$$(cat collections.sha256)" = "$$(cat build/galaxy/fetched.sha256)" ] || { echo \
+		'The fetched collections are not those that collections.sha256 records: "diff' \
+		'collections.sha256 build/galaxy/fetched.sha256" shows the difference. Either Ansible' \
+		'Galaxy served other content for a pinned version, or collections.yml was changed' \
+		'without collection.py. Nothing was put into the app; see "The content of the' \
+		'collections" in README.md.' >&2; exit 1; }
 	mv build/galaxy/fetched/ansible_collections $@
 	touch $@
 
@@ -88,6 +126,22 @@ containers: build
 scale: build
 	FSBPYR="$(FSBPYR)" tests/scale.sh
 
+# pip-audit asks PyPI for the known vulnerabilities of every distribution that app/uv.lock pins,
+# the extra of the collections included. It sees neither the collections nor what fsbpyr embeds,
+# and it is no part of "check": its answer changes while the tree does not.
+audit:
+	mkdir -p build/audit
+	env UV_PYTHON_DOWNLOADS=never uv export --project app --frozen --no-emit-project --all-extras \
+		--format requirements.txt --quiet -o build/audit/requirements.txt
+	$(UVX) pip-audit@$(PIP_AUDIT_VERSION) --requirement build/audit/requirements.txt \
+		--require-hashes --disable-pip --progress-spinner off --cache-dir build/audit/cache
+
+# Checks that the tree is the release that its tag names, runs the gates on it and writes the notes
+# and the list of the release to build/release. It changes no tracked file, makes no tag and
+# pushes and publishes nothing. See "Releasing" in README.md.
+release: build/galaxy/venv/bin/ansible-galaxy
+	build/galaxy/venv/bin/python release.py
+
 # collection.py through make: make collection-add NAME=ansible.netcommon [VERSION=8.8.1] [DRY_RUN=1]
 # Any DRY_RUN but an empty one is a dry run. The three variables stay out of the environment of
 # the tools that the script starts.
@@ -96,4 +150,4 @@ collection-add collection-update collection-remove: collection-%:
 	./collection.py $* $(NAME)$(if $(VERSION), --version $(VERSION))$(if $(DRY_RUN), --dry-run)
 
 clean:
-	rm -rf build dist $(COLLECTIONS) .ruff_cache
+	rm -rf build dist $(COLLECTIONS) $(RECORD) .ruff_cache

@@ -1,0 +1,10 @@
+#!/bin/sh
+# A stand-in for dist/fsbpyr-ansible-version in the tests of release.py, copied there. It writes
+# the variables named FSBPYR_* that it was started with to $STUB_ENVIRONMENT, writes a file into
+# $FSBPYR_CACHE_DIR, as the executable unpacks its runtime there, then prints the file
+# $STUB_REPORT, the report that the test wrote.
+set -eu
+env | grep '^FSBPYR_' | sort >"${STUB_ENVIRONMENT:?}"
+mkdir -p "${FSBPYR_CACHE_DIR:?}"
+: >"$FSBPYR_CACHE_DIR/runtime"
+cat "${STUB_REPORT:?}"

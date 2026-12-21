@@ -57,3 +57,10 @@ def test_readme_states_the_ansible_core_version() -> None:
 )
 def test_changelog_states_the_pinned_version(name: str) -> None:
     assert PINNED[name] in stated(prose("CHANGELOG.md"), name)
+
+
+def test_the_install_loop_of_readme_links_every_command() -> None:
+    scripts = tomllib.loads((ROOT / "app/pyproject.toml").read_text())["project"]["scripts"]
+    loop = r'^for c in (.*); do ln -sf fsbpyr-ansible "\$DEST/\$c"; done$'
+    loops = re.findall(loop, (ROOT / "README.md").read_text(), re.MULTILINE)
+    assert [sorted(names.split()) for names in loops] == [sorted(scripts)]

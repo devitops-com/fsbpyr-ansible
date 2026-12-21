@@ -8,7 +8,12 @@ import expected
 import pytest
 
 EXPECTED = Path(__file__).resolve().parent / "expected.py"
-LOCK = '[[package]]\nname = "ansible-core"\nversion = "2.22.1"\n'
+# ansible-core from PyPI, and the project itself, as uv locks it
+CORE = '[[package]]\nname = "ansible-core"\nversion = "2.22.1"\n'
+LOCK = (
+    f'{CORE}source = {{ registry = "https://pypi.org/simple" }}\n'
+    '[[package]]\nname = "fsbpyr-ansible"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+)
 
 
 @pytest.mark.parametrize(
@@ -61,6 +66,12 @@ def test_core_version_wants_ansible_core_once(tmp_path: Path, text: str) -> None
         expected.core_version(lock)
 
 
+def test_distributions_are_the_packages_from_a_registry(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text(LOCK)
+    assert expected.distributions(lock) == [("ansible-core", "2.22.1")]
+
+
 def run_expected(root: Path, collections: str) -> subprocess.CompletedProcess[str]:
     """Runs tests/expected.py on ROOT, with LOCK as its app/uv.lock and COLLECTIONS as its
     collections.yml."""
@@ -75,7 +86,9 @@ def run_expected(root: Path, collections: str) -> subprocess.CompletedProcess[st
 def test_the_pins_are_printed_one_per_line(tmp_path: Path) -> None:
     done = run_expected(tmp_path, "collections:\n  - name: a.b\n    version: 1.2.3\n  - c.d\n")
     assert done.returncode == 0, done.stderr
-    assert done.stdout == "core 2.22.1\ncollection a.b 1.2.3\ncollection c.d\n"
+    assert done.stdout == (
+        "core 2.22.1\ndistribution ansible-core 2.22.1\ncollection a.b 1.2.3\ncollection c.d\n"
+    )
 
 
 @pytest.mark.parametrize(

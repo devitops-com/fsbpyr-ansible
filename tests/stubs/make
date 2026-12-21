@@ -1,18 +1,17 @@
 #!/bin/sh
-# A stand-in for make in the tests of collection.py, first on PATH, started in the test's root. It
-# appends its arguments to $STUB_LOG. For app/fsbpyr_ansible/ansible_collections it puts there a
-# copy of $STUB_BUILT, the tree of collections that the build fetches; for
-# build/galaxy/venv/bin/ansible-galaxy and smoke it does nothing. A step named in $STUB_FAIL,
-# "venv", "collections" or "smoke", fails with make's status 2. A step named in $STUB_HANG creates
-# $STUB_SLEEPING and becomes a sleep of 30 seconds, so that a signal to the tool kills it.
+# A stand-in for make in the tests of collection.py and release.py, first on PATH, started in the
+# test's root. It appends its arguments to $STUB_LOG. For build/galaxy/venv/bin/ansible-galaxy,
+# smoke and the gates of release.py, "check containers", it does nothing. A step named in
+# $STUB_FAIL, "venv", "smoke" or "gates", fails with make's status 2. A step named in $STUB_HANG
+# creates $STUB_SLEEPING and becomes a sleep of 30 seconds, so that a signal to the tool kills it.
 set -eu
 echo "make $*" >>"${STUB_LOG:?}"
 # the target is the last argument
 for target; do :; done
 case ${target:-} in
 build/galaxy/venv/bin/ansible-galaxy) step=venv ;;
-app/fsbpyr_ansible/ansible_collections) step=collections ;;
 smoke) step=smoke ;;
+containers) step=gates ;;
 *)
     echo "make: *** No rule to make target '${target:-}' in the stand-in.  Stop." >&2
     exit 2
@@ -30,8 +29,3 @@ case " ${STUB_HANG:-} " in
     exec sleep 30
     ;;
 esac
-if [ "$step" = collections ]; then
-    rm -rf "$target"
-    mkdir -p "$target"
-    cp -R "${STUB_BUILT:?}/." "$target"
-fi
