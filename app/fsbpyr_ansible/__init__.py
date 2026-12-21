@@ -1,5 +1,7 @@
 """Entry points of fsbpyr-ansible: one function per Ansible command."""
 
+import contextlib
+import locale
 import os
 import sys
 import warnings
@@ -13,6 +15,40 @@ sys.path.append(os.path.dirname(__file__))
 # when that module imports its DSA classes. An fsbpyr executable ignores PYTHONWARNINGS,
 # so the warning is filtered here, before any Ansible import.
 warnings.filterwarnings("ignore", message="DSA is deprecated")
+
+
+def _coerce_c_locale() -> None:
+    """Coerce the C locale to a UTF-8 one as CPython does at its start (PEP 538)."""
+    # fsbpyr's embedded interpreter does not, and Ansible refuses a locale encoding other than
+    # UTF-8, so without this it stops under env -i, cron or a systemd unit, or with LANG=C,
+    # where the same ansible-core in a venv starts. LC_ALL=C stays an error, as in a venv.
+    # PYTHONCOERCECLOCALE is not read, like the other PYTHON* variables that fsbpyr ignores.
+    if os.environ.get("LC_ALL"):
+        return
+    # A locale the C library lacks leaves the C locale of the start, as in CPython.
+    with contextlib.suppress(locale.Error):
+        locale.setlocale(locale.LC_CTYPE, "")
+    if locale.setlocale(locale.LC_CTYPE) != "C":
+        return
+    for name in ("C.UTF-8", "C.utf8", "UTF-8"):
+        try:
+            locale.setlocale(locale.LC_CTYPE, name)
+        except locale.Error:
+            continue
+        # In the environment, for Ansible's own setlocale and the modules it starts.
+        os.environ["LC_CTYPE"] = name
+        return
+
+
+_coerce_c_locale()
+
+# In the named form, "fsbpyr-ansible ansible-pull ...", fsbpyr gives the command its bare
+# name as sys.argv[0], where a link gives the link's absolute path. ansible-pull starts
+# ansible and ansible-playbook from the directory of sys.argv[0], and the SSH password helper
+# starts ansible from there, so a bare name, the named form's or one from "exec -a NAME",
+# becomes the command's link beside the executable.
+if os.sep not in sys.argv[0]:
+    sys.argv[0] = os.path.join(os.path.dirname(sys.executable), sys.argv[0])
 
 
 def adhoc() -> None:

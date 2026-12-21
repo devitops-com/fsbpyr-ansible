@@ -2,8 +2,9 @@
 # Smoke test of dist/fsbpyr-ansible: every task runs on localhost, nothing outside build/ is written.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-DIST=$ROOT/dist
+# physical paths, also of a dist/ that is a symlink, as sys.executable gives the executable's
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+DIST=$(cd "$ROOT/dist" && pwd -P)
 SMOKE=$ROOT/tests/smoke
 STATE=$ROOT/build/smoke
 LOGS=$STATE/logs
@@ -24,6 +25,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 COMMANDS=(ansible ansible-config ansible-console ansible-doc ansible-galaxy
     ansible-inventory ansible-playbook ansible-pull ansible-vault)
+# the environment of env -i, cron or a systemd unit: no locale variable, the script's LC_ALL removed
+NO_LOCALE=(env -u LC_ALL -u LC_CTYPE -u LANG)
 
 # collections.yml as lines "NAME VERSION": each "- name: X" with the "version: Y" after it,
 # NAME alone for an entry without a version
@@ -124,18 +127,63 @@ versions_quiet() {
     done
 }
 
+# pull_repo: $WORK/pull-repo, a git repository with tests/smoke/pull.yml as its local.yml, made by
+# the first check that needs it; removed again when making it fails, so the next check retries
+pull_repo() {
+    if [[ -d $WORK/pull-repo ]]; then
+        return
+    fi
+    # shellcheck disable=SC2015 # the removal is meant to run when any step fails
+    mkdir "$WORK/pull-repo" &&
+        cp "$SMOKE/pull.yml" "$WORK/pull-repo/local.yml" &&
+        git -C "$WORK/pull-repo" init -q &&
+        git -C "$WORK/pull-repo" add local.yml &&
+        git -C "$WORK/pull-repo" -c user.name=smoke -c user.email=smoke@localhost \
+            -c commit.gpgsign=false commit -q -m "smoke test playbook" ||
+        { rm -rf "$WORK/pull-repo"; return 1; }
+}
+
+# pulled DEST COMMAND...: COMMAND, ansible-pull through its link or in the named form, started in
+# $WORK, where there are no links, checks pull_repo out into DEST and runs its local.yml
+pulled() {
+    local dest=$1
+    shift
+    pull_repo &&
+        (cd "$WORK" &&
+            expect "unreachable=0    failed=0" "$@" -U "file://$WORK/pull-repo" -d "$dest") &&
+        test -f "$dest/pulled.txt"
+}
+
 for command in "${COMMANDS[@]}"; do
     check "$command --version" expect "[core 2.22.1]" "$DIST/$command" --version
+done
+for command in "${COMMANDS[@]}"; do
+    check "$command --version (no locale variable)" \
+        expect "[core 2.22.1]" "${NO_LOCALE[@]}" "$DIST/$command" --version
+done
+# in the named form, sys.argv[0] is the command's link beside the executable, as through the link
+for command in "${COMMANDS[@]}"; do
+    check "fsbpyr-ansible $command --version" \
+        expect "executable location = $DIST/$command" "$DIST/fsbpyr-ansible" "$command" --version
 done
 check "every command --version: nothing on stderr" versions_quiet
 check "ansible localhost -m ping (pipelining off)" \
     expect '"ping": "pong"' env ANSIBLE_PIPELINING=0 "$DIST/ansible" localhost -m ping
 check "ansible localhost -m ping (ANSIBLE_PIPELINING=1)" \
     expect '"ping": "pong"' env ANSIBLE_PIPELINING=1 "$DIST/ansible" localhost -m ping
+check "ansible localhost -m ping (no locale variable)" \
+    expect '"ping": "pong"' "${NO_LOCALE[@]}" "$DIST/ansible" localhost -m ping
+check "ansible localhost -m ping (LANG=C)" \
+    expect '"ping": "pong"' "${NO_LOCALE[@]}" LANG=C "$DIST/ansible" localhost -m ping
 check "ansible localhost -m command -a 'echo hello'" \
     expect "hello" "$DIST/ansible" localhost -m command -a "echo hello"
 check "ansible localhost -m setup -a gather_subset=min" \
     expect '"ansible_system": "Linux"' "$DIST/ansible" localhost -m setup -a gather_subset=min
+# a host of an inventory with the local connection, unlike the implicit localhost, gets Ansible's
+# interpreter discovery unless its ansible_python_interpreter is set, here to the executable
+check "ansible -i local.ini smoke-local -m setup: the executable is the Python" \
+    expect "\"executable\": \"$DIST/fsbpyr-ansible\"" "$DIST/ansible" -i "$SMOKE/local.ini" \
+    smoke-local -m setup -a "gather_subset=min filter=ansible_python"
 for playbook in tasks async_poll async_status; do
     check "ansible-playbook $playbook.yml" \
         expect "unreachable=0    failed=0" "$DIST/ansible-playbook" "$SMOKE/$playbook.yml"
@@ -146,6 +194,13 @@ check "ansible-doc ping" expect "ansible.builtin.ping" "$DIST/ansible-doc" ping
 check "ansible-config dump --only-changed" \
     expect "ANSIBLE_NOCOLOR(env: ANSIBLE_NOCOLOR) = True" "$DIST/ansible-config" dump --only-changed
 check "ansible-galaxy collection init" galaxy_init
+if command -v git >/dev/null; then
+    check "ansible-pull of a git repository" pulled "$WORK/pull-link" "$DIST/ansible-pull"
+    check "fsbpyr-ansible ansible-pull of a git repository" \
+        pulled "$WORK/pull-named" "$DIST/fsbpyr-ansible" ansible-pull
+else
+    echo "skip ansible-pull of a git repository, link and named form (git not installed)"
+fi
 for collection in "${COLLECTIONS[@]}"; do
     check "ansible-galaxy collection list: $collection" collection_listed "$collection"
 done
@@ -156,6 +211,13 @@ if in_collections_file community.general && in_collections_file ansible.posix; t
         "$DIST/ansible-playbook" "$SMOKE/collections.yml"
 else
     echo "skip ansible-playbook collections.yml (community.general or ansible.posix not in collections.yml)"
+fi
+# a parser of ansible.utils that runs the library ttp, which reads files next to its __file__
+if in_collections_file ansible.utils; then
+    check "ansible-playbook cli_parse.yml (ansible.utils.ttp)" \
+        expect "unreachable=0    failed=0" "$DIST/ansible-playbook" "$SMOKE/cli_parse.yml"
+else
+    echo "skip ansible-playbook cli_parse.yml (ansible.utils not in collections.yml)"
 fi
 
 echo "$((n - failed)) of $n checks passed"

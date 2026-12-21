@@ -15,9 +15,11 @@ released yet: you build the file yourself.
   fsbpyr stops on the unknown key. The first build fetches the locked
   distributions from PyPI unless uv's cache already has them.
 - To run: Linux on x86-64 with glibc 2.34 or later and `libgcc_s.so.1`, as
-  fsbpyr reports for the built file. No other Python is needed on the
-  controller. Hosts reached over SSH need their own Python, as with any
-  Ansible.
+  fsbpyr reports for the built file. The implicit localhost, the one that no
+  inventory names, needs no other Python on the controller. A host of an
+  inventory that uses the local connection needs a Python on the controller
+  or the setting of [Localhost in an inventory](#localhost-in-an-inventory).
+  Hosts reached over SSH need their own Python, as with any Ansible.
 
 ## Building
 
@@ -52,6 +54,23 @@ dist/ansible-playbook site.yml
 dist/fsbpyr-ansible ansible-playbook site.yml
 ```
 
+The two forms behave alike. A command started in the named form sees its
+link beside the executable as `sys.argv[0]`, as if it had been started
+through that link: `fsbpyr-ansible ansible --version` shows the link as
+`executable location`. `ansible-pull` starts `ansible` and `ansible-playbook`
+from the directory of `sys.argv[0]`, so in either form it works from any
+working directory while the links are beside the executable.
+
+The commands also start with no locale variable in the environment, as under
+`env -i`, cron or a systemd unit, and with `LANG=C`. As CPython does at its
+start in a venv (PEP 538), when `LC_ALL` is not set and the environment
+selects the C locale for `LC_CTYPE`, `app/fsbpyr_ansible/__init__.py` sets
+`LC_CTYPE` to the first of `C.UTF-8`, `C.utf8` and `UTF-8` that the C library
+accepts. It sets it in the environment, so the modules that Ansible starts on
+localhost inherit it. `LC_ALL=C`, and a locale of another encoding such as
+`en_US.ISO-8859-1`, stop every command with `ERROR: Ansible requires the
+locale encoding to be UTF-8`, as in a venv.
+
 `fsbpyr-ansible` has no options of its own. Started on a terminal without a
 command, or with a first argument that is no command (`--help` and `--version`
 too), it prints its usage and the commands on stderr and exits with status 2.
@@ -62,6 +81,32 @@ program it reads from the pipe, and waits while the pipe stays open.
 
 A link with any other name than the nine commands acts as `fsbpyr-ansible`
 does, under its own name. It does not start a command by itself.
+
+### Localhost in an inventory
+
+Ansible runs the modules of the implicit localhost with the Python that runs
+Ansible itself, here the executable. A host that an inventory names goes
+through Ansible's interpreter discovery instead, also when it uses the local
+connection: `-i localhost, -c local`, `localhost ansible_connection=local` in
+an inventory file, or `hosts: all` with `connection: local`. On a controller
+without a Python, its modules fail with `The module interpreter
+'/usr/bin/python3' was not found.` This is Ansible's own rule, and a venv
+follows it too; it only always has a Python at hand.
+
+To make such a host run its modules with the executable, give it, or its
+group, this variable, for example in an inventory file:
+
+```ini
+localhost ansible_connection=local ansible_python_interpreter="{{ ansible_playbook_python }}"
+```
+
+`-e ansible_python_interpreter=...` and the environment variable
+`ANSIBLE_PYTHON_INTERPRETER` are the wrong tools when the play also has hosts
+reached over SSH: `-e` overrides the variable for every host, and the
+environment variable applies to every host without a value of its own.
+
+`ansible-pull` without `-i` runs its playbook on the implicit localhost and
+needs no Python.
 
 ## Installing on another machine
 
@@ -81,9 +126,13 @@ FSBPYR_INSTALL_LINKS="$DEST" "$DEST"/fsbpyr-ansible
 ```
 
 Keep the links beside the file. In ansible-core's source, `ansible-pull`
-starts `ansible` and `ansible-playbook` from the directory of the command that
-was started, and the SSH password helper starts `ansible` from there, or else
-from PATH.
+starts `ansible` and `ansible-playbook` from the directory of `sys.argv[0]`,
+and the SSH password helper starts `ansible` from there, or else from PATH.
+That is the directory of the link a command was started through, and in the
+named form the directory of the executable's file, with symlinks resolved.
+Where `ansible` is missing there, `ansible-pull` stops with status 250,
+`Unexpected Exception, this is probably a bug: [Errno 2] No such file or
+directory: 'DIR/ansible'` and a traceback, DIR being that directory.
 
 To check that the target has the libraries the compiled extensions need:
 
@@ -103,7 +152,9 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
 1. `ansible-test` is not included (see the next section).
 2. `PYTHON*` environment variables are ignored, except `PYTHONUNBUFFERED`:
    fsbpyr isolates the embedded Python from the machine's in every app.
-   `PYTHONWARNINGS`, `PYTHONHASHSEED` and `PYTHONPATH` have no effect.
+   `PYTHONWARNINGS`, `PYTHONHASHSEED` and `PYTHONPATH` have no effect, nor
+   has `PYTHONCOERCECLOCALE` on the locale coercion of
+   [Running the commands](#running-the-commands).
    Ansible's own `ANSIBLE_*` variables work as usual.
 3. One warning is filtered. cryptography 51.0.1 prints
    `CryptographyDeprecationWarning: DSA is deprecated ...` whenever
@@ -114,13 +165,17 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
 4. Only the nine command names start a command.
 5. `ansible --version` shows the ansible package under the cache directory as
    `ansible python module location`, and the executable as the Python.
-6. Modules on localhost run with the executable itself as their Python
-   interpreter, with and without pipelining.
+6. Modules on the implicit localhost run with the executable itself as their
+   Python interpreter, with and without pipelining. A host of an inventory
+   gets Ansible's interpreter discovery, also with the local connection, as
+   in a venv; see [Localhost in an inventory](#localhost-in-an-inventory).
 
 ansible-core is not modified. The commands start through
 `app/fsbpyr_ansible/__init__.py`, which adds the directory of the packed
-collections to `sys.path`, sets the warning filter and then calls each
-command's own `main()`.
+collections to `sys.path`, sets the warning filter, coerces the C locale as
+CPython does, makes `sys.argv[0]` of the named form the command's link beside
+the executable (both in [Running the commands](#running-the-commands)), and
+then calls each command's own `main()`.
 
 ## What is inside and what is not
 
@@ -230,13 +285,41 @@ the collections and the compiled libraries into
 a first `ansible --version` unpacked 62 MB in 5,742 files: the ansible package
 (8 MB), the collections (37 MB) and the compiled libraries of cryptography
 (15 MB), yaml (3 MB), markupsafe and cffi. `FSBPYR_CACHE_DIR` names another
-directory to use.
+directory to use. The library ttp reads files next to its own module and is
+unpacked too, at its first import, which the parser `ansible.utils.ttp` makes
+(0.3 MB). ttp then writes the file `ttp_dict_cache.pickle` beside them, as it
+does in a venv's `site-packages`.
 
-Each user who runs it has a cache of their own. On an earlier build, a task on
-localhost that became another user needed a writable cache for that user
-(8 MB), and it failed for a user without one, where a venv did not. fsbpyr's
-manual says the executable refuses to start (status 70) when its cache
-directory is owned by another user or others may write to it.
+Each user who runs it has a cache of their own, and so has a user that a task
+on localhost becomes: the module runs as that user with the executable as its
+Python, which unpacks the ansible package into that user's cache (8 MB in 813
+files with the current build). For a user without a writable home, such as
+`nobody` with the home `/nonexistent`, the task fails with `Module result
+deserialization failed: No start of json char found`. The cause is only in
+the task's `module_stderr`, which ends with:
+
+```
+_fsbpyr.CacheError: cannot extract ansible into /nonexistent/.cache/fsbpyr-ansible: [Errno 13] Permission denied: '/nonexistent'; set FSBPYR_CACHE_DIR to a writable directory
+```
+
+Each of two settings of the task made it pass, with the current build, run as
+root with become through sudo in a Debian 13 container, pipelining off and
+on: `FSBPYR_CACHE_DIR` in the task's environment, naming a directory that the
+user may create, which the executable then creates with mode 0700, owned by
+that user; or, where the machine has a Python, `ansible_python_interpreter:
+/usr/bin/python3`.
+
+```yaml
+- name: A task as nobody
+  ansible.builtin.command: id -un
+  become: true
+  become_user: nobody
+  environment:
+    FSBPYR_CACHE_DIR: /tmp/nobody-cache
+```
+
+fsbpyr's manual says the executable refuses to start (status 70) when its
+cache directory is owned by another user or others may write to it.
 
 ## Security note
 
@@ -255,9 +338,15 @@ localhost, with the cache, `ANSIBLE_HOME` and temporary files under
 so their number grows with the list; the script ends with the line
 `N of N checks passed`. All pass with the current build. They cover:
 
-- `--version` of each of the nine commands, and that none writes on stderr.
-- `ansible localhost` with `ping` (pipelining off and on), `command` and
-  `setup`.
+- `--version` of each of the nine commands: through its link, through its
+  link with no locale variable in the environment, and in the named form,
+  where its `executable location` must be its link beside the executable.
+  Through the links, none writes on stderr.
+- `ansible localhost` with `ping` (pipelining off and on, with no locale
+  variable, and with `LANG=C`), `command` and `setup`.
+- `setup` on a host of an inventory file with the local connection and
+  `ansible_python_interpreter` set to `{{ ansible_playbook_python }}`, which
+  must report the executable as the module's Python.
 - `ansible-playbook` with ordinary tasks: fact gathering, tempfile, file,
   copy, template, lineinfile, stat, command, shell, a loop, `when`, block with
   rescue and always, a handler, assert and a file lookup.
@@ -266,17 +355,36 @@ so their number grows with the list; the script ends with the line
 - `ansible-vault` encrypt and decrypt, `ansible-inventory --list`,
   `ansible-doc ping`, `ansible-config dump --only-changed` and
   `ansible-galaxy collection init`.
+- `ansible-pull` of a playbook from a git repository that the script makes,
+  through the link and in the named form, both started in a directory without
+  links. When git is not installed, the script prints that it skips these two
+  checks and does not count them.
 - For each collection in `collections.yml`, one check that
   `ansible-galaxy collection list` shows it with that version, in the cache.
 - A playbook with a module, a filter and a lookup of community.general, run
   with the `profile_tasks` callback of ansible.posix. When `collections.yml`
   lacks either collection, the script prints that it skips this check and
   does not count it.
+- A playbook that parses text with `ansible.utils.cli_parse` and the parser
+  `ansible.utils.ttp`, and checks the parsed values. When `collections.yml`
+  lacks ansible.utils, the script prints that it skips this check.
 
-Not tested with the current build: hosts over SSH, become, a comparison of
-output with a venv, other machines and distributions, `ansible-console` and
-`ansible-pull` beyond `--version`, and the plugins of the collections other
-than the module, filter, lookup and callback named above.
+Not tested with the current build: hosts over SSH, become other than the
+case in [The cache](#the-cache), a comparison of output with a venv other
+than the one for the locale below, other machines and distributions,
+`ansible-console` beyond `--version`, and the plugins of the collections
+other than the module, filter, lookup, callback and parser named above.
+
+By hand, not by `make smoke`, with the current build under `env -i`: in the
+venv `build/galaxy/venv` and in the executable, `ansible --version` gave the
+same exit status and message, and `ansible localhost -m shell` saw the same
+`LC_CTYPE`, for 18 settings. These were no locale variable; `LANG` set to
+`C`, `POSIX`, `C.UTF-8`, `C.utf8`, `en_US.UTF-8`, `en_US.ISO-8859-1`,
+`en_US`, `en_US.iso885915`, `ru_RU.koi8r` or `xx_YY.UTF-8` (a locale the C
+library lacks); `LC_CTYPE=C`, alone and with `LANG=en_US.UTF-8`;
+`LC_CTYPE=en_US.UTF-8 LANG=C`; `LC_CTYPE=xx_YY.UTF-8 LANG=en_US.UTF-8`;
+`LC_ALL=C`; `LC_ALL=POSIX`; and an empty `LC_ALL` with `LANG=C`. With
+`PYTHONCOERCECLOCALE=0 LANG=C` the venv stops and the executable starts.
 
 On earlier builds: 128 command-line cases gave the same output as a venv,
 apart from paths, versions and the differences above. SSH by key and by

@@ -14,9 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The commands `ansible`, `ansible-config`, `ansible-console`, `ansible-doc`,
   `ansible-galaxy`, `ansible-inventory`, `ansible-playbook`, `ansible-pull`
   and `ansible-vault`, started through a link of that name or as
-  `fsbpyr-ansible COMMAND`. `ansible-test` is not included.
-- Modules on localhost run with the executable as their Python interpreter,
-  with and without pipelining. The controller needs no other Python.
+  `fsbpyr-ansible COMMAND`. `ansible-test` is not included. In the second
+  form a command sees its link beside the executable as `sys.argv[0]`, as
+  through the link, so `ansible-pull` finds `ansible` and `ansible-playbook`
+  there from any working directory.
+- Modules on the implicit localhost run with the executable as their Python
+  interpreter, with and without pipelining, and need no other Python on the
+  controller. A host of an inventory, also with the local connection, does
+  so with `ansible_python_interpreter: "{{ ansible_playbook_python }}"`.
+- The commands start with no locale variable set and with `LANG=C`: as
+  CPython does in a venv (PEP 538), when `LC_ALL` is not set, the C locale
+  is coerced to the first of `C.UTF-8`, `C.utf8` and `UTF-8` that the C
+  library accepts.
 - cryptography's `DSA is deprecated` warning, which ansible-core triggers at
   every command start, is not shown. Other warnings are.
 - `make build` writes the executable and one link per command to `dist/`. It
@@ -45,4 +54,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   write a sudo rule for it.
 - The collection ansible.utils 6.1.1, packed into the executable, with the
   Python libraries jsonschema, textfsm, ttp, xmltodict and netaddr from its
-  `requirements.txt`.
+  `requirements.txt`. ttp is unpacked into the cache at its first import,
+  because it reads files next to its own module, so the parser
+  `ansible.utils.ttp` works.

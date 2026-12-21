@@ -1,0 +1,9 @@
+- name: A playbook that ansible-pull checks out of a git repository
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Write a file beside the playbook
+      ansible.builtin.copy:
+        content: "pulled\n"
+        dest: "{{ playbook_dir }}/pulled.txt"
+        mode: "0644"

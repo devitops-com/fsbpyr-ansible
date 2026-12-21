@@ -1,0 +1,27 @@
+- name: A parser of ansible.utils, which reads files of the library ttp
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Parse two interfaces with ansible.utils.cli_parse and the parser ansible.utils.ttp
+      ansible.utils.cli_parse:
+        text: |
+          interface Loopback0
+           description smoke test
+           ip address 192.0.2.1 255.255.255.255
+          interface Ethernet1
+           description uplink
+           ip address 198.51.100.1 255.255.255.0
+        parser:
+          name: ansible.utils.ttp
+          template_path: "{{ playbook_dir }}/cli_parse.ttp"
+      register: smoke_parsed
+
+    - name: Check the parsed values
+      ansible.builtin.assert:
+        that:
+          - smoke_parsed.parsed[0][0].interfaces | length == 2
+          - smoke_parsed.parsed[0][0].interfaces[0].name == 'Loopback0'
+          - smoke_parsed.parsed[0][0].interfaces[0].description == 'smoke test'
+          - smoke_parsed.parsed[0][0].interfaces[0].address == '192.0.2.1'
+          - smoke_parsed.parsed[0][0].interfaces[1].name == 'Ethernet1'
+          - smoke_parsed.parsed[0][0].interfaces[1].netmask == '255.255.255.0'
