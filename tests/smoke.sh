@@ -1,74 +1,38 @@
 #!/usr/bin/env bash
-# Smoke test of dist/fsbpyr-ansible: every task runs on localhost, nothing outside build/ is written.
+# Smoke test of dist/fsbpyr-ansible: every task runs on localhost, nothing outside its state
+# directory, build/smoke or $TEST_STATE/smoke, is written.
 set -euo pipefail
 
-# physical paths, also of a dist/ that is a symlink, as sys.executable gives the executable's
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
-DIST=$(cd "$ROOT/dist" && pwd -P)
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/lib.sh"
 SMOKE=$ROOT/tests/smoke
-STATE=$ROOT/build/smoke
-LOGS=$STATE/logs
-
-export FSBPYR_CACHE_DIR=$STATE/fsbpyr-cache
-export ANSIBLE_HOME=$STATE/ansible-home
-export ANSIBLE_LOCAL_TEMP=$STATE/ansible-local-tmp
-export ANSIBLE_REMOTE_TEMP=$STATE/ansible-remote-tmp
-export ANSIBLE_ASYNC_DIR=$STATE/ansible-async
-export ANSIBLE_NOCOLOR=1
-export LC_ALL=C.UTF-8
-export TMPDIR=$STATE/tmp
-
-rm -rf "$LOGS"
-mkdir -p "$LOGS" "$TMPDIR"
-WORK=$(mktemp -d "$TMPDIR/work.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+start_suite smoke
+isolate
 
 COMMANDS=(ansible ansible-config ansible-console ansible-doc ansible-galaxy
     ansible-inventory ansible-playbook ansible-pull ansible-vault)
 # the environment of env -i, cron or a systemd unit: no locale variable, the script's LC_ALL removed
 NO_LOCALE=(env -u LC_ALL -u LC_CTYPE -u LANG)
 
-# collections.yml as lines "NAME VERSION": each "- name: X" with the "version: Y" after it,
-# NAME alone for an entry without a version
-collections_in_file() {
-    local line name=
-    while IFS= read -r line; do
-        if [[ $line =~ ^[[:space:]]*-[[:space:]]name:[[:space:]]*([^[:space:]]+) ]]; then
-            [[ -z $name ]] || echo "$name"
-            name=${BASH_REMATCH[1]}
-        elif [[ -n $name && $line =~ ^[[:space:]]*version:[[:space:]]*([^[:space:]]+) ]]; then
-            echo "$name ${BASH_REMATCH[1]}"
-            name=
-        fi
-    done <"$ROOT/collections.yml"
-    [[ -z $name ]] || echo "$name"
-}
-mapfile -t COLLECTIONS < <(collections_in_file)
-
-n=0
-failed=0
-
-# check NAME COMMAND...: one line of output; ok when COMMAND exits 0, its output goes to a log
-check() {
-    local name=$1
-    shift
-    n=$((n + 1))
-    if "$@" >"$LOGS/$n.log" 2>&1; then
-        echo "ok   $name"
-    else
-        echo "FAIL $name (log: $LOGS/$n.log)"
-        failed=$((failed + 1))
-    fi
-}
-
-# expect TEXT COMMAND...: COMMAND exits 0 and its output contains TEXT
-expect() {
-    local text=$1 out rc=0
-    shift
-    out=$("$@" 2>&1) || rc=$?
-    printf '%s\n' "$out"
-    [[ $rc -eq 0 && $out == *"$text"* ]]
-}
+# What the build pins, read by the executable itself at its first start into the empty cache:
+# CORE, the ansible-core version of app/uv.lock, and COLLECTIONS, "NAME VERSION" or "NAME" for
+# each collection of collections.yml
+rc=0
+pinned=$(timeout "$CHECK_TIMEOUT" "$DIST/fsbpyr-ansible" "$ROOT/tests/expected.py" "$ROOT" \
+    2>&1 </dev/null) || rc=$?
+if [[ $rc -ne 0 ]]; then
+    # tests/expected.py says in one line what it cannot read
+    echo "no check was run: ${pinned:-"tests/expected.py ended with status $rc"}" >&2
+    exit 2
+fi
+CORE=
+COLLECTIONS=()
+while read -r kind name version; do
+    case $kind in
+        core) CORE=$name ;;
+        collection) COLLECTIONS+=("$name${version:+ $version}") ;;
+    esac
+done <<<"$pinned"
 
 vault_round_trip() {
     printf 'smoke-throwaway-password\n' >"$WORK/vault-password"
@@ -78,7 +42,8 @@ vault_round_trip() {
     "$DIST/ansible-vault" encrypt --vault-password-file "$WORK/vault-password" "$WORK/vaulted" &&
         grep -q '^\$ANSIBLE_VAULT;' "$WORK/vaulted" &&
         "$DIST/ansible-vault" decrypt --vault-password-file "$WORK/vault-password" "$WORK/vaulted" &&
-        cmp "$WORK/original" "$WORK/vaulted"
+        # every byte, as cmp compared them; $(<FILE) would drop the last newlines
+        [[ $(sha256sum <"$WORK/vaulted") == "$(sha256sum <"$WORK/original")" ]]
 }
 
 inventory_list() {
@@ -96,23 +61,47 @@ galaxy_init() {
 # collection_listed "NAME [VERSION]": ansible-galaxy collection list shows NAME, with VERSION if
 # given, under a collection path inside the cache, where the packed collections are unpacked
 collection_listed() {
-    local name version out
+    local name version out first rest inside=
     read -r name version <<<"$1"
     out=$("$DIST/ansible-galaxy" collection list 2>&1) || { printf '%s\n' "$out"; return 1; }
     printf '%s\n' "$out"
-    awk -v cache="$FSBPYR_CACHE_DIR/" -v name="$name" -v version="$version" '
-        /^# / { inside = index(substr($0, 3), cache) == 1; next }
-        inside && $1 == name && (version == "" || $2 == version) { found = 1 }
-        END { exit !found }' <<<"$out"
+    # a line "# PATH" starts the collections of PATH, which may contain spaces; then each line is
+    # "NAME VERSION"
+    while read -r first rest; do
+        if [[ $first == "#" ]]; then
+            inside=
+            [[ $rest == "$FSBPYR_CACHE_DIR/"* ]] && inside=yes
+        elif [[ -n $inside && $first == "$name" && (-z $version || ${rest%% *} == "$version") ]]
+        then
+            return 0
+        fi
+    done <<<"$out"
+    return 1
 }
 
 # in_collections_file NAME: collections.yml lists NAME
 in_collections_file() {
     local collection
-    for collection in "${COLLECTIONS[@]}"; do
+    for collection in "${COLLECTIONS[@]+"${COLLECTIONS[@]}"}"; do
         [[ ${collection%% *} == "$1" ]] && return
     done
     return 1
+}
+
+PLUGIN_CHECKED=" "
+# plugin_check "COLLECTION..." NAME COMMAND...: check NAME COMMAND..., which runs a plugin of each
+# COLLECTION; skipped when collections.yml lacks one of them
+plugin_check() {
+    local collections=$1 collection
+    shift
+    for collection in $collections; do
+        if ! in_collections_file "$collection"; then
+            skip "$1" "$collection is not in collections.yml"
+            return
+        fi
+    done
+    PLUGIN_CHECKED+="$collections "
+    check "$@"
 }
 
 # docker_reached COMMAND...: COMMAND succeeds, or stops at the connection to the Docker daemon,
@@ -126,13 +115,10 @@ docker_reached() {
 
 # versions_quiet: every command run with --version writes nothing on stderr
 versions_quiet() {
-    local command err
+    local command
     for command in "${COMMANDS[@]}"; do
-        err=$("$DIST/$command" --version 2>&1 >/dev/null) || return
-        if [[ -n $err ]]; then
-            printf '%s --version wrote on stderr:\n%s\n' "$command" "$err"
-            return 1
-        fi
+        streams "$DIST/$command" --version || return
+        [[ ! -s $WORK/stderr ]] || return
     done
 }
 
@@ -164,11 +150,11 @@ pulled() {
 }
 
 for command in "${COMMANDS[@]}"; do
-    check "$command --version" expect "[core 2.22.1]" "$DIST/$command" --version
+    check "$command --version" expect "[core $CORE]" "$DIST/$command" --version
 done
 for command in "${COMMANDS[@]}"; do
     check "$command --version (no locale variable)" \
-        expect "[core 2.22.1]" "${NO_LOCALE[@]}" "$DIST/$command" --version
+        expect "[core $CORE]" "${NO_LOCALE[@]}" "$DIST/$command" --version
 done
 # in the named form, sys.argv[0] is the command's link beside the executable, as through the link
 for command in "${COMMANDS[@]}"; do
@@ -219,36 +205,24 @@ if command -v git >/dev/null; then
     check "fsbpyr-ansible ansible-pull of a git repository" \
         pulled "$WORK/pull-named" "$DIST/fsbpyr-ansible" ansible-pull
 else
-    echo "skip ansible-pull of a git repository, link and named form (git not installed)"
+    skip "ansible-pull of a git repository" "git is not installed"
+    skip "fsbpyr-ansible ansible-pull of a git repository" "git is not installed"
 fi
-for collection in "${COLLECTIONS[@]}"; do
+for collection in "${COLLECTIONS[@]+"${COLLECTIONS[@]}"}"; do
     check "ansible-galaxy collection list: $collection" collection_listed "$collection"
 done
 # a module, a filter and a lookup of community.general, with the profile_tasks callback of ansible.posix
-if in_collections_file community.general && in_collections_file ansible.posix; then
-    check "ansible-playbook collections.yml" \
-        expect "TASKS RECAP" env ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks \
-        "$DIST/ansible-playbook" "$SMOKE/collections.yml"
-else
-    echo "skip ansible-playbook collections.yml (community.general or ansible.posix not in collections.yml)"
-fi
+plugin_check "community.general ansible.posix" "ansible-playbook collections.yml" \
+    expect "TASKS RECAP" env ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks \
+    "$DIST/ansible-playbook" "$SMOKE/collections.yml"
 # a parser of ansible.utils that runs the library ttp, which reads files next to its __file__
-if in_collections_file ansible.utils; then
-    check "ansible-playbook cli_parse.yml (ansible.utils.ttp)" \
-        expect "unreachable=0    failed=0" "$DIST/ansible-playbook" "$SMOKE/cli_parse.yml"
-else
-    echo "skip ansible-playbook cli_parse.yml (ansible.utils not in collections.yml)"
-fi
+plugin_check ansible.utils "ansible-playbook cli_parse.yml (ansible.utils.ttp)" \
+    expect "unreachable=0    failed=0" "$DIST/ansible-playbook" "$SMOKE/cli_parse.yml"
 # community.docker's module and inventory plugin need the Python library requests
-if in_collections_file community.docker; then
-    check "ansible localhost -m community.docker.docker_host_info" \
-        docker_reached "$DIST/ansible" localhost -m community.docker.docker_host_info
-    check "ansible-inventory --list with community.docker.docker_containers" \
-        docker_reached env ANSIBLE_INVENTORY_UNPARSED_FAILED=1 "$DIST/ansible-inventory" \
-        -i "$SMOKE/inventory.docker.yml" --list
-else
-    echo "skip community.docker module and inventory plugin (community.docker not in collections.yml)"
-fi
+plugin_check community.docker "ansible localhost -m community.docker.docker_host_info" \
+    docker_reached "$DIST/ansible" localhost -m community.docker.docker_host_info
+plugin_check community.docker "ansible-inventory --list with community.docker.docker_containers" \
+    docker_reached env ANSIBLE_INVENTORY_UNPARSED_FAILED=1 "$DIST/ansible-inventory" \
+    -i "$SMOKE/inventory.docker.yml" --list
 
-echo "$((n - failed)) of $n checks passed"
-[[ $failed -eq 0 ]]
+finish

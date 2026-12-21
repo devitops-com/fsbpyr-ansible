@@ -59,9 +59,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `app/uv.lock`, adds an entry here and runs `make smoke`. It does not commit.
 - `make smoke` builds the executable and runs the checks of `tests/smoke.sh`
   on localhost, one of them for each collection that `collections.yml` lists.
-- `make lint` checks the Python files with ruff and ty and `tests/smoke.sh`
-  with shellcheck, at the versions the Makefile pins. uvx fetches them from
-  PyPI at their first use.
+  It prints one line per check and last `N of M checks passed`, writes the
+  result to `build/smoke/junit.xml` too, and exits with status 0 when no
+  check failed, 1 when one did and 2 when it stopped before the first.
+- The smoke checks run without the caller's variables named `ANSIBLE_*`,
+  `FSBPYR_*`, `GIT_*`, `DOCKER_*`, `XDG_*` and `LC_*`, and `LANG`,
+  `LANGUAGE`, `NO_COLOR` and `FORCE_COLOR`, each of which changes what they
+  test. Ansible reads an empty `ansible.cfg`, and the home, the cache and the
+  temporary files are in `build/smoke`, or under `TEST_STATE`, which each run
+  replaces, so that the first start into an empty cache is tested every
+  time. Each check reads `/dev/null`. One that takes more than
+  `CHECK_TIMEOUT` seconds, 120 unless the environment sets it, is ended with
+  all that it started and fails with status 124; what a check leaves running
+  is ended when it ends.
+- `tests/smoke.sh` takes the versions it expects from `app/uv.lock` and
+  `collections.yml`, which the executable reads with `tests/expected.py`, and
+  stops with one line on an entry that names no `namespace.collection`. It
+  needs bash 4.4, coreutils, grep and sed, and git for two checks, which are
+  skipped without it, and runs on a repository mounted read-only.
+- `make lint` checks the Python files with ruff and ty and the shell scripts
+  of `tests/` with shellcheck, together with the files they source, at the
+  versions the Makefile pins. uvx fetches them from PyPI at their first use.
+- `make pytest` runs the tests of `tests/lib.sh` and `tests/expected.py` with
+  pytest, at the version the Makefile pins. `make check` runs `make lint`,
+  `make pytest` and `make smoke`.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.

@@ -29,7 +29,9 @@ released yet: you build the file yourself.
 ```sh
 make build                          # dist/fsbpyr-ansible and one link per command
 make smoke                          # build, then run tests/smoke.sh
-make lint                           # check the Python files and tests/smoke.sh
+make lint                           # check the Python files and the scripts of tests/
+make pytest                         # run the tests of tests/ with pytest
+make check                          # lint, pytest and smoke, before a commit
 make clean                          # remove build/, dist/ and the fetched collections
 make build FSBPYR=/path/to/fsbpyr   # use another fsbpyr than the one on PATH
 ```
@@ -495,10 +497,79 @@ a rule for that command only if the caller cannot choose the arguments.
 ## Testing
 
 `make smoke` builds the file and runs `tests/smoke.sh`. Its checks all run on
-localhost, with the cache, `ANSIBLE_HOME` and temporary files under
-`build/smoke`. There is one check per collection that `collections.yml` lists,
-so their number grows with the list; the script ends with the line
-`N of N checks passed`. All pass with the current build. They cover:
+localhost. It prints one line per check: `ok   NAME`;
+`FAIL NAME (status N, log: PATH)`, followed by the last 20 lines of that log;
+or `skip NAME (REASON)` for a check that cannot run on the machine. At the end
+it prints `failed: NAME` for each check that failed, and last the line
+`N of M checks passed`, with `, K skipped` added when checks were skipped. The
+same result, with the name, time and status of each check and the path of its
+log, is in `build/smoke/junit.xml`. The script exits with status 0 when no
+check failed, 1 when one did, 2 when it stopped before the first check, and
+130 when it was interrupted with SIGINT, SIGTERM or SIGHUP.
+
+The script removes the caller's variables named `ANSIBLE_*`, `FSBPYR_*`,
+`GIT_*`, `DOCKER_*`, `XDG_*` and `LC_*`, and `LANG`, `LANGUAGE`, `NO_COLOR`
+and `FORCE_COLOR`, before the checks: each of them changes what Ansible, git,
+community.docker or a check without a locale variable does. Other variables
+of the caller are kept. It has Ansible read an empty `ansible.cfg`, and
+starts the checks in `build/smoke/work`, with the home directory, the cache,
+`ANSIBLE_HOME` and all temporary files under `build/smoke`. It also turns off
+the limit of copies described in
+[Many copies at once](#many-copies-at-once), with
+`FSBPYR_MAX_INSTANCES=0`, so that what else the user runs does not count; the
+checks of that limit set it themselves. Each run removes `build/smoke` first,
+so the first start into an empty cache is tested every time, and leaves it in
+place afterwards, so that the logs of a failure can be read.
+
+Each check reads its input from `/dev/null`, and each must end within
+`CHECK_TIMEOUT` seconds, 120 unless the environment sets another whole number
+above 0; on any other value the script prints one line and exits with status
+2 before the first check. A check that takes longer gets SIGTERM with
+everything it started, SIGKILL 2 seconds later, and fails with status 124. A
+command that waits for input at the terminal is ended so too. What a check
+leaves running when it ends gets SIGKILL then, unless it was started in a
+session of its own, as `setsid` does.
+
+The versions the checks expect come from the files that pin them: that of
+ansible-core from `app/uv.lock`, those of the collections from
+`collections.yml`. The executable itself reads them, with `tests/expected.py`,
+in its first start of the run. `collections.yml` may use any form of an
+`ansible-galaxy` requirements file, but each entry must name a collection as
+`namespace.collection`. On one that does not, such as an entry by URL, the
+script prints one line and exits with status 2 before any check. Without an
+executable `dist/fsbpyr-ansible` it prints one line that names `make build`
+and exits with status 2.
+
+The script needs bash 4.4 or later, coreutils, grep and sed, and git for the
+two checks of `ansible-pull`, which are skipped without it. It needs no Python
+but the executable. It keeps its files in `build/smoke`, or in
+`TEST_STATE/smoke` when the variable `TEST_STATE` names another directory, and
+writes nothing into the repository besides, so it also runs on a repository
+mounted read-only. A relative `TEST_STATE` is taken from the working
+directory. When the script cannot create that directory, or its path has a
+space, at which Ansible splits some paths of the checks, it prints one line
+and exits with status 2. Started from the repository's root, this passed in
+`registry.access.redhat.com/ubi9/ubi-minimal:latest` and
+`registry.suse.com/bci/bci-base:15.7`, as root and with `--user nobody`, with
+the two checks of `ansible-pull` skipped:
+
+```sh
+podman run --rm --network=none --pull=never --security-opt label=disable \
+    -v "$PWD:/r:ro" --tmpfs /state:rw,exec,mode=1777 -e TEST_STATE=/state \
+    registry.suse.com/bci/bci-base:15.7 bash /r/tests/smoke.sh
+```
+
+`make pytest` runs the tests of `tests/` with pytest: those of `tests/lib.sh`,
+the harness of `tests/smoke.sh`, which run small suites beside a stand-in
+executable, and those of `tests/expected.py`. uvx fetches pytest, at the
+version the Makefile pins in `PYTEST_VERSION`, and the libraries packaging and
+PyYAML from PyPI at the first run. The tests run on the Python of
+`app/.python-version`, leave no cache and no bytecode in the repository, and
+write their result to `build/pytest/junit.xml`. `make check` runs `make lint`,
+`make pytest` and `make smoke`, in that order.
+
+There is one smoke check per collection that `collections.yml` lists, so their
+number grows with the list. All pass with the current build. They cover:
 
 - `--version` of each of the nine commands: through its link, through its
   link with no locale variable in the environment, and in the named form,
@@ -522,25 +593,23 @@ so their number grows with the list; the script ends with the line
   `ansible-galaxy collection init`.
 - `ansible-pull` of a playbook from a git repository that the script makes,
   through the link and in the named form, both started in a directory without
-  links. When git is not installed, the script prints that it skips these two
-  checks and does not count them.
+  links. When git is not installed, these two checks are skipped.
 - For each collection in `collections.yml`, one check that
   `ansible-galaxy collection list` shows it with that version, in the cache.
 - A playbook with a module, a filter and a lookup of community.general, run
   with the `profile_tasks` callback of ansible.posix. When `collections.yml`
-  lacks either collection, the script prints that it skips this check and
-  does not count it.
+  lacks either collection, this check is skipped.
 - A playbook that parses text with `ansible.utils.cli_parse` and the parser
   `ansible.utils.ttp`, and checks the parsed values. When `collections.yml`
-  lacks ansible.utils, the script prints that it skips this check.
+  lacks ansible.utils, this check is skipped.
 - `ansible localhost -m community.docker.docker_host_info`, and
   `ansible-inventory --list` with `ANSIBLE_INVENTORY_UNPARSED_FAILED=1` and
   `tests/smoke/inventory.docker.yml`, an inventory of the plugin
   `community.docker.docker_containers`. Each passes when it succeeds or stops
   at the connection to the Docker daemon (`Error while fetching server API
   version`), which the machine need not run; a missing Python library fails
-  it. When `collections.yml` lacks community.docker, the script prints that
-  it skips these two checks.
+  it. When `collections.yml` lacks community.docker, these two checks are
+  skipped.
 
 Not tested with the current build: hosts over SSH, become other than the
 cases in [The cache](#the-cache) and
@@ -580,7 +649,9 @@ to root and to another user.
 
 `make lint` checks the repository's own files. Astral's ruff lints the Python
 files (`ruff check`) and checks their format (`ruff format --check`), ty
-checks their types, and shellcheck checks `tests/smoke.sh`. The Makefile pins
+checks their types, and shellcheck checks the shell scripts of `tests/`
+together with the files they source (`shellcheck -x tests/*.sh`), so
+`tests/smoke.sh` with `tests/lib.sh`. The Makefile pins
 each tool in `RUFF_VERSION`, `TY_VERSION` and `SHELLCHECK_PY_VERSION` (the
 PyPI package shellcheck-py, which ships shellcheck) and runs it with `uvx`:
 uv fetches each version from PyPI at its first use, and nothing has to be
@@ -589,8 +660,10 @@ in `ruff.toml` and `ty.toml`. The files that git ignores, among them the
 fetched collections, `build/` and `dist/`, are not checked.
 
 ty resolves the imports in the venv of `ansible-galaxy`, which `make lint`
-makes first when it is missing, and takes the Python version from it. ruff
-gets the version from `app/.python-version` through the Makefile.
+makes first when it is missing, and takes the Python version from it. pytest
+is not in that venv, so in the test files `tests/test_*.py` ty does not report
+an import it cannot resolve. ruff gets the version from `app/.python-version`
+through the Makefile.
 
 ## Licence
 

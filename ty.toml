@@ -2,3 +2,10 @@
 # Makefile makes on the Python of app/.python-version; ty takes the Python version from it.
 [environment]
 python = "build/galaxy/venv"
+
+# pytest is not in that venv: "make pytest" runs the tests with a pytest that uvx fetches.
+[[overrides]]
+include = ["tests/test_*.py", "tests/conftest.py"]
+
+[overrides.rules]
+import-not-found = "ignore"

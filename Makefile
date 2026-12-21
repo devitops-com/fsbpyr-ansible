@@ -9,15 +9,19 @@ COLLECTIONS := app/fsbpyr_ansible/ansible_collections
 GALAXY_ENV := env UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=$(CURDIR)/build/galaxy/venv \
 	ANSIBLE_HOME=$(CURDIR)/build/galaxy/home ANSIBLE_LOCAL_TEMP=$(CURDIR)/build/galaxy/tmp
 
-# The linters of "make lint", pinned; uvx fetches each version from PyPI on first use.
+# The linters of "make lint" and the pytest of "make pytest", pinned; uvx fetches each version
+# from PyPI on first use.
 RUFF_VERSION := 0.17.8
 TY_VERSION := 1.5.0
 SHELLCHECK_PY_VERSION := 0.12.0.1
+PYTEST_VERSION := 9.2.0
 UVX := env UV_PYTHON_DOWNLOADS=never uvx
-# ruff checks for the Python version of app/.python-version, which it names py314 for 3.14.
-RUFF_TARGET := py$(subst .,,$(strip $(file <app/.python-version)))
+# The Python version of app/.python-version; ruff checks for it, which it names py314 for 3.14.
+PYTHON_VERSION := $(strip $(file <app/.python-version))
+RUFF_TARGET := py$(subst .,,$(PYTHON_VERSION))
 
-.PHONY: build smoke lint clean
+TARGETS := build smoke lint pytest check clean
+.PHONY: $(TARGETS)
 
 build: $(COLLECTIONS)
 	$(BUILD_ENV) $(FSBPYR) build app -o dist/fsbpyr-ansible
@@ -40,14 +44,25 @@ build/galaxy/venv/bin/ansible-galaxy: app/uv.lock app/.python-version
 smoke: build
 	tests/smoke.sh
 
-# ruff and ty check the repository's Python files, shellcheck its shell script. ty resolves the
-# imports in the venv of ansible-galaxy, which has ansible-core, packaging and pyyaml, and takes
-# the Python version from it.
+# ruff and ty check the repository's Python files, shellcheck its shell scripts, with the files
+# they source. ty resolves the imports in the venv of ansible-galaxy, which has ansible-core,
+# packaging and pyyaml, and takes the Python version from it.
 lint: build/galaxy/venv/bin/ansible-galaxy
 	$(UVX) ruff@$(RUFF_VERSION) check --target-version $(RUFF_TARGET)
 	$(UVX) ruff@$(RUFF_VERSION) format --check --target-version $(RUFF_TARGET)
 	$(UVX) ty@$(TY_VERSION) check
-	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck tests/smoke.sh
+	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck -x tests/*.sh
+
+# The tests of tests/ get the Python libraries that the header of add_collection.py names, on the
+# Python of app/.python-version, and the root on sys.path, so that they import its scripts. They
+# leave no cache and no bytecode in the repository.
+pytest:
+	PYTHONDONTWRITEBYTECODE=1 $(UVX) --python $(PYTHON_VERSION) --with-requirements add_collection.py \
+		pytest@$(PYTEST_VERSION) -p no:cacheprovider --rootdir=. -o pythonpath=. \
+		--junitxml=build/pytest/junit.xml tests
+
+# Everything that runs on this machine, the gate before a commit.
+check: lint pytest smoke
 
 clean:
 	rm -rf build dist $(COLLECTIONS) .ruff_cache
