@@ -21,7 +21,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every command start, is not shown. Other warnings are.
 - `make build` writes the executable and one link per command to `dist/`. It
   needs fsbpyr 0.35.0 or later, uv and make.
-- `make smoke` builds the executable and runs 22 checks on localhost.
+- The collections ansible.posix 2.2.2, community.crypto 3.7.0,
+  community.docker 5.4.2, community.general 14.1.0 and
+  community.library_inventory_filtering_v1 1.1.5, packed into the executable.
+  Ansible finds them after its configured collection paths, so collections
+  installed the usual way take precedence.
+- `collections.yml` lists the packed collections. `make build` fetches them
+  from Ansible Galaxy when the file or `app/uv.lock` changes.
+- `make smoke` builds the executable and runs 28 checks on localhost.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.

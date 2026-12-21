@@ -1,6 +1,13 @@
 """Entry points of fsbpyr-ansible: one function per Ansible command."""
 
+import os
+import sys
 import warnings
+
+# The collections of collections.yml are packed next to this file, in ansible_collections.
+# Ansible looks for that directory in every entry of sys.path, after its configured
+# collection paths, so a collection the user installs is found before the packed one.
+sys.path.append(os.path.dirname(__file__))
 
 # ansible.cli imports Ansible's SSH agent module at every start, and cryptography warns
 # when that module imports its DSA classes. An fsbpyr executable ignores PYTHONWARNINGS,

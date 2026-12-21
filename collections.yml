@@ -1,0 +1,14 @@
+# The collections packed into the executable, in the format of ansible-galaxy's requirements file.
+# "make build" fetches what this file lists from Ansible Galaxy.
+collections:
+  - name: ansible.posix
+    version: 2.2.2
+  - name: community.crypto
+    version: 3.7.0
+  - name: community.docker
+    version: 5.4.2
+  - name: community.general
+    version: 14.1.0
+  # required by community.docker and community.general; listed so that its version is pinned
+  - name: community.library_inventory_filtering_v1
+    version: 1.1.5

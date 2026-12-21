@@ -159,3 +159,6 @@ coverage.xml
 # The wiki's PDFs and images are made when it is built (into dist/wiki/), never kept
 wiki/**/*.pdf
 wiki/**/*.png
+
+# The collections of collections.yml, fetched by "make build" into the app's package
+/app/fsbpyr_ansible/ansible_collections/

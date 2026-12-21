@@ -15,8 +15,15 @@ ansible-playbook = "fsbpyr_ansible:playbook"
 ansible-pull = "fsbpyr_ansible:pull"
 ansible-vault = "fsbpyr_ansible:vault"
 
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
 [tool.fsbpyr]
 python = "3.14"
-fs-packages = ["ansible"]
+fs-packages = ["ansible", "fsbpyr_ansible"]
 interpreter-reexec = true
 python-interpreter = true

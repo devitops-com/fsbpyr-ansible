@@ -2,7 +2,7 @@
 
 ansible-core 2.22.1 as one executable file for Linux on x86-64. The file
 `fsbpyr-ansible` contains CPython 3.14.11, ansible-core and its locked
-dependencies, and starts all nine Ansible commands. It is built with
+dependencies and five collections, and starts all nine Ansible commands. It is built with
 [fsbpyr](https://github.com/devitops-com/fsbpyr), a tool that packs a Python
 app, its locked dependencies and CPython into one ELF file. Nothing has been
 released yet: you build the file yourself.
@@ -23,11 +23,11 @@ released yet: you build the file yourself.
 ```sh
 make build                          # dist/fsbpyr-ansible and one link per command
 make smoke                          # build, then run tests/smoke.sh
-make clean                          # remove build/ and dist/
+make clean                          # remove build/, dist/ and the fetched collections
 make build FSBPYR=/path/to/fsbpyr   # use another fsbpyr than the one on PATH
 ```
 
-`make build` writes `dist/fsbpyr-ansible` (40.0 MB) and the links
+`make build` writes `dist/fsbpyr-ansible` (50.8 MB) and the links
 `dist/ansible`, `dist/ansible-playbook` and so on beside it. At the end it
 prints the commands to deploy the file.
 
@@ -99,8 +99,8 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
    `CryptographyDeprecationWarning: DSA is deprecated ...` whenever
    ansible-core's SSH agent module is imported, which is at every command
    start. A venv prints it every time; the executable does not, because
-   `app/fsbpyr_ansible.py` filters that one message. Other warnings are not
-   filtered.
+   `app/fsbpyr_ansible/__init__.py` filters that one message. Other warnings
+   are not filtered.
 4. Only the nine command names start a command.
 5. `ansible --version` shows the ansible package under the cache directory as
    `ansible python module location`, and the executable as the Python.
@@ -108,20 +108,17 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
    interpreter, with and without pipelining.
 
 ansible-core is not modified. The commands start through
-`app/fsbpyr_ansible.py`, which sets the warning filter and then calls each
+`app/fsbpyr_ansible/__init__.py`, which adds the directory of the packed
+collections to `sys.path`, sets the warning filter and then calls each
 command's own `main()`.
 
 ## What is inside and what is not
 
 Inside: ansible-core 2.22.1, its locked dependencies (cffi 2.1.1, cryptography
 51.0.1, jinja2 3.1.6, markupsafe 3.0.4, packaging 26.4, pycparser 3.12, pyyaml
-6.0.5, resolvelib 1.2.1), CPython 3.14.11 and the small package in `app/`.
-`fsbpyr inspect dist/fsbpyr-ansible` shows what a given file contains and the
-commit it was built from.
-
-Not inside: collections other than `ansible.builtin`. Which collections will
-be added is not decided. Installing collections with `ansible-galaxy` has not
-been tested.
+6.0.5, resolvelib 1.2.1), CPython 3.14.11, the small package in `app/` and the
+collections of the next section. `fsbpyr inspect dist/fsbpyr-ansible` shows
+what a given file contains and the commit it was built from.
 
 `ansible-test` is dropped. It is the tool for testing Ansible and collections,
 not for running them, and on an earlier build it did not start from the packed
@@ -129,11 +126,49 @@ form: it looked for the file `ansible/_vendor/__init__.py` on disk. Its package
 files are still inside, because fsbpyr packs whole distributions: 300 files,
 1.55 MB in the current build.
 
+## Collections
+
+Besides `ansible.builtin`, the executable contains these collections from
+Ansible Galaxy:
+
+- ansible.posix 2.2.2
+- community.crypto 3.7.0
+- community.docker 5.4.2
+- community.general 14.1.0
+- community.library_inventory_filtering_v1 1.1.5, which community.docker and
+  community.general require
+
+The list is `collections.yml`, in the format of an `ansible-galaxy`
+requirements file. To add, remove, pin or update a collection, edit that file
+and run `make build`. An entry without a `version` gets the newest release at
+the time of the fetch. The first build after a change to `collections.yml` or
+`app/uv.lock` fetches every listed collection from Ansible Galaxy into
+`app/fsbpyr_ansible/ansible_collections`, which git ignores; later builds
+reuse it.
+
+The Python libraries a collection needs are not packed with it. For example,
+community.general's `json_query` filter needs jmespath, which is not inside.
+Add such a library to `dependencies` in `app/pyproject.toml`, run `uv lock` in
+`app/`, then `make build`.
+
+Ansible looks for the packed collections after its configured collection
+paths. A collection installed the usual way, with
+`ansible-galaxy collection install` or in a directory of
+`ANSIBLE_COLLECTIONS_PATH`, takes precedence over a packed one of the same
+name. `ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false` hides the packed collections.
+
+Collections ship their own tests, and these are packed too: 3,565 of the
+4,919 files of the five collections.
+
+`ansible --version` does not show where the packed collections are: its
+`ansible collection location` lists only the configured paths.
+`ansible-galaxy collection list` shows them, in the cache directory.
+
 ## The cache
 
 At its first start for a user, the executable unpacks the ansible package
-(8 MB) and the compiled libraries of cryptography (15 MB), yaml (3 MB),
-markupsafe and cffi, 26 MB in all, into
+(8 MB), the collections (37 MB) and the compiled libraries of cryptography
+(15 MB), yaml (3 MB), markupsafe and cffi, 62 MB in 5,742 files in all, into
 `${XDG_CACHE_HOME:-~/.cache}/fsbpyr-ansible`. A first `ansible --version`
 unpacked all of them. `FSBPYR_CACHE_DIR` names another directory to use.
 
@@ -154,9 +189,9 @@ a rule for that command only if the caller cannot choose the arguments.
 
 ## Testing
 
-`make smoke` builds the file and runs `tests/smoke.sh`: 22 checks, all on
+`make smoke` builds the file and runs `tests/smoke.sh`: 28 checks, all on
 localhost, with the cache, `ANSIBLE_HOME` and temporary files under
-`build/smoke`. All 22 pass with the current build. They cover:
+`build/smoke`. All 28 pass with the current build. They cover:
 
 - `--version` of each of the nine commands, and that none writes on stderr.
 - `ansible localhost` with `ping` (pipelining off and on), `command` and
@@ -169,10 +204,17 @@ localhost, with the cache, `ANSIBLE_HOME` and temporary files under
 - `ansible-vault` encrypt and decrypt, `ansible-inventory --list`,
   `ansible-doc ping`, `ansible-config dump --only-changed` and
   `ansible-galaxy collection init`.
+- For each collection in `collections.yml`, one check that
+  `ansible-galaxy collection list` shows it with that version, in the cache.
+- A playbook with a module, a filter and a lookup of community.general, run
+  with the `profile_tasks` callback of ansible.posix. When `collections.yml`
+  lacks either collection, the script prints that it skips this check and
+  does not count it.
 
 Not tested with the current build: hosts over SSH, become, a comparison of
-output with a venv, other machines and distributions, and `ansible-console`
-and `ansible-pull` beyond `--version`.
+output with a venv, other machines and distributions, `ansible-console` and
+`ansible-pull` beyond `--version`, and the plugins of community.crypto,
+community.docker and community.library_inventory_filtering_v1.
 
 On earlier builds: 128 command-line cases gave the same output as a venv,
 apart from paths, versions and the differences above. SSH by key and by

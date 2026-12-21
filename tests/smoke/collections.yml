@@ -1,0 +1,33 @@
+- name: Collections packed in the executable
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Create a temporary directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: smoke-collections.
+      register: smoke_tmp
+
+    - name: Work in it and remove it
+      block:
+        - name: Write a setting with a module of community.general
+          community.general.ini_file:
+            path: "{{ smoke_tmp.path }}/smoke.ini"
+            section: smoke
+            option: answer
+            value: "42"
+            mode: "0644"
+          register: smoke_ini
+
+        - name: Check the module, a filter and a lookup of community.general
+          ansible.builtin.assert:
+            that:
+              - smoke_ini is changed
+              - lookup('ansible.builtin.ini', 'answer', section='smoke', file=smoke_tmp.path ~ '/smoke.ini') == '42'
+              - ('value' | community.general.dict_kv('key')).key == 'value'
+              - lookup('community.general.random_string', length=12, special=false) | length == 12
+      always:
+        - name: Remove the temporary directory
+          ansible.builtin.file:
+            path: "{{ smoke_tmp.path }}"
+            state: absent

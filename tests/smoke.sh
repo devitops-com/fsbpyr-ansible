@@ -25,6 +25,23 @@ trap 'rm -rf "$WORK"' EXIT
 COMMANDS=(ansible ansible-config ansible-console ansible-doc ansible-galaxy
     ansible-inventory ansible-playbook ansible-pull ansible-vault)
 
+# collections.yml as lines "NAME VERSION": each "- name: X" with the "version: Y" after it,
+# NAME alone for an entry without a version
+collections_in_file() {
+    local line name=
+    while IFS= read -r line; do
+        if [[ $line =~ ^[[:space:]]*-[[:space:]]name:[[:space:]]*([^[:space:]]+) ]]; then
+            [[ -z $name ]] || echo "$name"
+            name=${BASH_REMATCH[1]}
+        elif [[ -n $name && $line =~ ^[[:space:]]*version:[[:space:]]*([^[:space:]]+) ]]; then
+            echo "$name ${BASH_REMATCH[1]}"
+            name=
+        fi
+    done <"$ROOT/collections.yml"
+    [[ -z $name ]] || echo "$name"
+}
+mapfile -t COLLECTIONS < <(collections_in_file)
+
 n=0
 failed=0
 
@@ -72,6 +89,28 @@ galaxy_init() {
         test -f "$WORK/collections/smoke/demo/galaxy.yml"
 }
 
+# collection_listed "NAME [VERSION]": ansible-galaxy collection list shows NAME, with VERSION if
+# given, under a collection path inside the cache, where the packed collections are unpacked
+collection_listed() {
+    local name version out
+    read -r name version <<<"$1"
+    out=$("$DIST/ansible-galaxy" collection list 2>&1) || { printf '%s\n' "$out"; return 1; }
+    printf '%s\n' "$out"
+    awk -v cache="$FSBPYR_CACHE_DIR/" -v name="$name" -v version="$version" '
+        /^# / { inside = index(substr($0, 3), cache) == 1; next }
+        inside && $1 == name && (version == "" || $2 == version) { found = 1 }
+        END { exit !found }' <<<"$out"
+}
+
+# in_collections_file NAME: collections.yml lists NAME
+in_collections_file() {
+    local collection
+    for collection in "${COLLECTIONS[@]}"; do
+        [[ ${collection%% *} == "$1" ]] && return
+    done
+    return 1
+}
+
 # versions_quiet: every command run with --version writes nothing on stderr
 versions_quiet() {
     local command err
@@ -106,6 +145,17 @@ check "ansible-doc ping" expect "ansible.builtin.ping" "$DIST/ansible-doc" ping
 check "ansible-config dump --only-changed" \
     expect "ANSIBLE_NOCOLOR(env: ANSIBLE_NOCOLOR) = True" "$DIST/ansible-config" dump --only-changed
 check "ansible-galaxy collection init" galaxy_init
+for collection in "${COLLECTIONS[@]}"; do
+    check "ansible-galaxy collection list: $collection" collection_listed "$collection"
+done
+# a module, a filter and a lookup of community.general, with the profile_tasks callback of ansible.posix
+if in_collections_file community.general && in_collections_file ansible.posix; then
+    check "ansible-playbook collections.yml" \
+        expect "TASKS RECAP" env ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks \
+        "$DIST/ansible-playbook" "$SMOKE/collections.yml"
+else
+    echo "skip ansible-playbook collections.yml (community.general or ansible.posix not in collections.yml)"
+fi
 
 echo "$((n - failed)) of $n checks passed"
 [[ $failed -eq 0 ]]
