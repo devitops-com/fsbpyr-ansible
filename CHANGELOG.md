@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every command start, is not shown. Other warnings are.
 - `make build` writes the executable and one link per command to `dist/`. It
   needs fsbpyr 0.35.0 or later, uv and make.
+- `app/.python-version` chooses the CPython minor version, 3.14, of the
+  executable and of the venv in which the build runs `ansible-galaxy`.
 - The collections ansible.posix 2.2.2, community.crypto 3.7.0,
   community.docker 5.4.2, community.general 14.1.0 and
   community.library_inventory_filtering_v1 1.1.5, packed into the executable.
@@ -28,7 +30,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   installed the usual way take precedence.
 - `collections.yml` lists the packed collections. `make build` fetches them
   from Ansible Galaxy when the file or `app/uv.lock` changes.
-- `make smoke` builds the executable and runs 28 checks on localhost.
+- `add_collection.py --name NAMESPACE.COLLECTION [--version X.Y.Z]` adds a
+  collection to `collections.yml`, pinned at the newest release or at the
+  version given, with the collections it requires. It adds the Python
+  libraries of its `requirements.txt` to `app/pyproject.toml` and
+  `app/uv.lock`, adds an entry here and runs `make smoke`. It does not commit.
+- `make smoke` builds the executable and runs the checks of `tests/smoke.sh`
+  on localhost, one of them for each collection that `collections.yml` lists.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.

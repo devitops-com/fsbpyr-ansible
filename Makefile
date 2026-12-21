@@ -15,13 +15,18 @@ build: $(COLLECTIONS)
 	$(BUILD_ENV) $(FSBPYR) build app -o dist/fsbpyr-ansible
 
 # Fetched again when the list or the lock changes; a fetch that fails leaves no directory behind.
-$(COLLECTIONS): collections.yml app/uv.lock
+$(COLLECTIONS): collections.yml app/uv.lock build/galaxy/venv/bin/ansible-galaxy
 	rm -rf $@ build/galaxy/fetched
 	mkdir -p build/galaxy/fetched/ansible_collections
-	$(GALAXY_ENV) uv sync --project app --locked --no-install-project --python 3.14 --quiet
 	$(GALAXY_ENV) build/galaxy/venv/bin/ansible-galaxy collection install --no-cache \
 		-r collections.yml -p build/galaxy/fetched
 	mv build/galaxy/fetched/ansible_collections $@
+	touch $@
+
+# The venv of ansible-galaxy, on the Python of app/.python-version, synced again when the lock
+# or that file changes; add_collection.py makes it too.
+build/galaxy/venv/bin/ansible-galaxy: app/uv.lock app/.python-version
+	$(GALAXY_ENV) uv sync --project app --locked --no-install-project --quiet
 	touch $@
 
 smoke: build
