@@ -71,6 +71,7 @@ vault_round_trip() {
     printf 'smoke-throwaway-password\n' >"$WORK/vault-password"
     printf 'plain text\n' >"$WORK/original"
     cp "$WORK/original" "$WORK/vaulted"
+    # shellcheck disable=SC2016 # grep's $ is literal: a vaulted file starts with $ANSIBLE_VAULT;
     "$DIST/ansible-vault" encrypt --vault-password-file "$WORK/vault-password" "$WORK/vaulted" &&
         grep -q '^\$ANSIBLE_VAULT;' "$WORK/vaulted" &&
         "$DIST/ansible-vault" decrypt --vault-password-file "$WORK/vault-password" "$WORK/vaulted" &&

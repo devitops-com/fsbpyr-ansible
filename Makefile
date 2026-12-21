@@ -9,7 +9,15 @@ COLLECTIONS := app/fsbpyr_ansible/ansible_collections
 GALAXY_ENV := env UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=$(CURDIR)/build/galaxy/venv \
 	ANSIBLE_HOME=$(CURDIR)/build/galaxy/home ANSIBLE_LOCAL_TEMP=$(CURDIR)/build/galaxy/tmp
 
-.PHONY: build smoke clean
+# The linters of "make lint", pinned; uvx fetches each version from PyPI on first use.
+RUFF_VERSION := 0.17.8
+TY_VERSION := 1.5.0
+SHELLCHECK_PY_VERSION := 0.12.0.1
+UVX := env UV_PYTHON_DOWNLOADS=never uvx
+# ruff checks for the Python version of app/.python-version, which it names py314 for 3.14.
+RUFF_TARGET := py$(subst .,,$(strip $(file <app/.python-version)))
+
+.PHONY: build smoke lint clean
 
 build: $(COLLECTIONS)
 	$(BUILD_ENV) $(FSBPYR) build app -o dist/fsbpyr-ansible
@@ -31,6 +39,15 @@ build/galaxy/venv/bin/ansible-galaxy: app/uv.lock app/.python-version
 
 smoke: build
 	tests/smoke.sh
+
+# ruff and ty check the repository's Python files, shellcheck its shell script. ty resolves the
+# imports in the venv of ansible-galaxy, which has ansible-core, packaging and pyyaml, and takes
+# the Python version from it.
+lint: build/galaxy/venv/bin/ansible-galaxy
+	$(UVX) ruff@$(RUFF_VERSION) check --target-version $(RUFF_TARGET)
+	$(UVX) ruff@$(RUFF_VERSION) format --check --target-version $(RUFF_TARGET)
+	$(UVX) ty@$(TY_VERSION) check
+	$(UVX) --from shellcheck-py@$(SHELLCHECK_PY_VERSION) shellcheck tests/smoke.sh
 
 clean:
 	rm -rf build dist $(COLLECTIONS)

@@ -1,0 +1,6 @@
+# The settings of ruff in "make lint", which passes the Python version of app/.python-version.
+# ruff skips the files that git ignores, among them the fetched collections, build/ and dist/.
+line-length = 100
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "PLE", "PLW"]

@@ -1,0 +1,4 @@
+# The settings of ty in "make lint". The imports resolve in the venv of ansible-galaxy, which the
+# Makefile makes on the Python of app/.python-version; ty takes the Python version from it.
+[environment]
+python = "build/galaxy/venv"

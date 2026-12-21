@@ -24,6 +24,7 @@ released yet: you build the file yourself.
 ```sh
 make build                          # dist/fsbpyr-ansible and one link per command
 make smoke                          # build, then run tests/smoke.sh
+make lint                           # check the Python files and tests/smoke.sh
 make clean                          # remove build/, dist/ and the fetched collections
 make build FSBPYR=/path/to/fsbpyr   # use another fsbpyr than the one on PATH
 ```
@@ -35,7 +36,7 @@ prints the commands to deploy the file.
 
 `app/.python-version` chooses the CPython minor version, now 3.14, both of
 the executable and of the venv in which the build runs `ansible-galaxy`.
-fsbpyr embeds its own patch release of that version: 3.14.11 with fsbpyr
+`make lint` checks the Python files for that version too. fsbpyr embeds its own patch release of that version: 3.14.11 with fsbpyr
 0.35.0. A version outside `requires-python` in `app/pyproject.toml`, now
 `>=3.14`, also needs that range changed.
 
@@ -281,6 +282,22 @@ On earlier builds: 128 command-line cases gave the same output as a venv,
 apart from paths, versions and the differences above. SSH by key and by
 password to a container worked. So did become through sudo in a container,
 to root and to another user.
+
+## Linting
+
+`make lint` checks the repository's own files. Astral's ruff lints the Python
+files (`ruff check`) and checks their format (`ruff format --check`), ty
+checks their types, and shellcheck checks `tests/smoke.sh`. The Makefile pins
+each tool in `RUFF_VERSION`, `TY_VERSION` and `SHELLCHECK_PY_VERSION` (the
+PyPI package shellcheck-py, which ships shellcheck) and runs it with `uvx`:
+uv fetches each version from PyPI at its first use, and nothing has to be
+installed but uv and a Python for uv to run the tools on. Their settings are
+in `ruff.toml` and `ty.toml`. The files that git ignores, among them the
+fetched collections, `build/` and `dist/`, are not checked.
+
+ty resolves the imports in the venv of `ansible-galaxy`, which `make lint`
+makes first when it is missing, and takes the Python version from it. ruff
+gets the version from `app/.python-version` through the Makefile.
 
 ## Licence
 

@@ -37,6 +37,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `app/uv.lock`, adds an entry here and runs `make smoke`. It does not commit.
 - `make smoke` builds the executable and runs the checks of `tests/smoke.sh`
   on localhost, one of them for each collection that `collections.yml` lists.
+- `make lint` checks the Python files with ruff and ty and `tests/smoke.sh`
+  with shellcheck, at the versions the Makefile pins. uvx fetches them from
+  PyPI at their first use.
 - The executable also runs a Python file or a program on a pipe given to it,
   for whoever may start it. See the security note in the README before you
   write a sudo rule for it.

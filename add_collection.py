@@ -14,6 +14,7 @@ CHANGELOG.md and runs "make smoke". It never commits. See "Adding a collection" 
 """
 
 import argparse
+import io
 import json
 import os
 import re
@@ -23,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,10 +92,12 @@ def run(command: list[str], **variables: str) -> None:
 def parse_arguments() -> argparse.Namespace:
     """Step 1: the name of the collection and the version, if one is given."""
     parser = argparse.ArgumentParser(prog=PROG)
-    parser.add_argument("--name", required=True, metavar="NAMESPACE.COLLECTION",
-                        help="the collection to add")
-    parser.add_argument("--version", metavar="X.Y.Z",
-                        help="the release to add (default: the newest)")
+    parser.add_argument(
+        "--name", required=True, metavar="NAMESPACE.COLLECTION", help="the collection to add"
+    )
+    parser.add_argument(
+        "--version", metavar="X.Y.Z", help="the release to add (default: the newest)"
+    )
     arguments = parser.parse_args()
     if not NAME_PATTERN.fullmatch(arguments.name):
         parser.error(f"not a collection name: {arguments.name}")
@@ -110,7 +113,7 @@ def listed_names() -> set[str]:
 
 
 @contextmanager
-def restored_on_failure(backup: Path) -> Iterator[None]:
+def restored_on_failure(backup: Path) -> Generator[None]:
     """Copies the files the script changes into BACKUP, and copies them back when the block
     fails or is interrupted."""
     for file in CHANGED_FILES:
@@ -136,8 +139,19 @@ def resolve(name: str, version: str | None, work: Path) -> Path:
     entry = f"  - name: {name}\n" + (f"    version: {version}\n" if version else "")
     requirements.write_text(COLLECTIONS_YML.read_text(encoding="utf-8") + entry, encoding="utf-8")
     fetched = work / "fetched"
-    run([GALAXY, "collection", "install", "--no-cache",
-         "-r", str(requirements), "-p", str(fetched)], **GALAXY_ENV)
+    run(
+        [
+            GALAXY,
+            "collection",
+            "install",
+            "--no-cache",
+            "-r",
+            str(requirements),
+            "-p",
+            str(fetched),
+        ],
+        **GALAXY_ENV,
+    )
     return fetched / "ansible_collections"
 
 
@@ -175,8 +189,9 @@ def append_to_collections_yml(added: list[Collection]) -> None:
     with COLLECTIONS_YML.open("a", encoding="utf-8") as file:
         for collection in added:
             if collection.requirer:
-                file.write(f"  # required by {collection.requirer}; "
-                           "listed so that its version is pinned\n")
+                file.write(
+                    f"  # required by {collection.requirer}; listed so that its version is pinned\n"
+                )
             file.write(f"  - name: {collection.name}\n    version: {collection.version}\n")
             print(f"collections.yml: added {collection.name} {collection.version}")
 
@@ -204,8 +219,8 @@ def read_requirements(path: Path, collection: str) -> list[Requirement]:
     printed with repr()."""
     kept = []
     with path.open(encoding="utf-8", errors="replace") as file:
-        for line in file:
-            line = COMMENT_PATTERN.sub("", line).strip()
+        for raw_line in file:
+            line = COMMENT_PATTERN.sub("", raw_line).strip()
             if not line:
                 continue
             if reason := skip_reason(line):
@@ -232,12 +247,13 @@ def add_python_libraries(
         print("app/pyproject.toml: adding", *(f"  {line}" for line in lines), sep="\n")
         file = work / "requirements.txt"
         file.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
-        run(["uv", "add", "--project", "app", "--no-sync", "-r", str(file)],
-            UV_PYTHON_DOWNLOADS="never")
+        run(
+            ["uv", "add", "--project", "app", "--no-sync", "-r", str(file)],
+            UV_PYTHON_DOWNLOADS="never",
+        )
     else:
         print("app/pyproject.toml: no Python library to add")
-    return {name: [requirement.name for requirement in kept]
-            for name, kept in requirements.items()}
+    return {name: [requirement.name for requirement in kept] for name, kept in requirements.items()}
 
 
 def entry_lines(collection: Collection, libraries: list[str]) -> list[str]:
@@ -252,8 +268,14 @@ def entry_lines(collection: Collection, libraries: list[str]) -> list[str]:
     elif libraries:
         names = ", ".join(libraries[:-1]) + " and " + libraries[-1]
         text += f", with the Python libraries {names} from its `requirements.txt`"
-    return textwrap.wrap(text + ".", width=CHANGELOG_WIDTH, initial_indent="- ",
-                         subsequent_indent="  ", break_long_words=False, break_on_hyphens=False)
+    return textwrap.wrap(
+        text + ".",
+        width=CHANGELOG_WIDTH,
+        initial_indent="- ",
+        subsequent_indent="  ",
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
 
 
 def next_heading(lines: list[str], start: int, prefix: str) -> int:
@@ -279,18 +301,24 @@ def with_entries(changelog: str, entries: list[str]) -> str:
 
 def add_changelog_entries(added: list[Collection], libraries: dict[str, list[str]]) -> None:
     """Step 5: one entry in CHANGELOG.md per collection added."""
-    entries = [line for collection in added
-               for line in entry_lines(collection, libraries.get(collection.name, []))]
-    CHANGELOG_MD.write_text(with_entries(CHANGELOG_MD.read_text(encoding="utf-8"), entries),
-                            encoding="utf-8")
+    entries = [
+        line
+        for collection in added
+        for line in entry_lines(collection, libraries.get(collection.name, []))
+    ]
+    CHANGELOG_MD.write_text(
+        with_entries(CHANGELOG_MD.read_text(encoding="utf-8"), entries), encoding="utf-8"
+    )
     print("CHANGELOG.md: added", *entries, sep="\n")
 
 
 def smoke() -> None:
     """Step 6: builds and tests the executable. A failure leaves the changes in place."""
-    if subprocess.run(["make", "smoke"], env=tool_environment()).returncode != 0:
-        raise Failure("make smoke failed; the changes are left in place. To undo them:\n"
-                      f"  git checkout -- {CHANGED_LIST}")
+    if subprocess.run(["make", "smoke"], check=False, env=tool_environment()).returncode != 0:
+        raise Failure(
+            "make smoke failed; the changes are left in place. To undo them:\n"
+            f"  git checkout -- {CHANGED_LIST}"
+        )
     print("Done: review the changes with git diff; nothing is committed.")
 
 
@@ -318,7 +346,8 @@ def exit_on_signal(signum: int, _frame: object) -> None:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(line_buffering=True)  # in order with the output of the tools
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True)  # in order with the output of the tools
     for handled in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(handled, exit_on_signal)
     try:
