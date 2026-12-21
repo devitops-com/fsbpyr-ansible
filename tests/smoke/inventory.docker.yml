@@ -1,0 +1,2 @@
+# The containers of the Docker daemon; the plugin reads only a file whose name ends with docker.yml.
+plugin: community.docker.docker_containers

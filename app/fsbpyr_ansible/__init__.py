@@ -16,6 +16,29 @@ sys.path.append(os.path.dirname(__file__))
 # so the warning is filtered here, before any Ansible import.
 warnings.filterwarnings("ignore", message="DSA is deprecated")
 
+# Ansible catches the ImportError of a compiled library and goes on without it: pyyaml without
+# libyaml, and ansible-vault stops with "requires the cryptography library". cryptography's Rust
+# library fails to load from a cache on a noexec mount and without libgcc_s.so.1, and every
+# command imports it at its start, so it is loaded here first and the command refuses to start,
+# with the status of fsbpyr's own refusals. On noexec fsbpyr's message names FSBPYR_CACHE_DIR;
+# the loader's names a missing library, and only then does the line add what to do.
+try:
+    import cryptography.hazmat.bindings._rust  # noqa: F401
+except ImportError as error:
+    missing = "cannot open shared object file" in str(error)
+    hint = "; install the missing library" if missing else ""
+    print(
+        f"fsbpyr-ansible: cannot start: cryptography does not load: {error}{hint}", file=sys.stderr
+    )
+    sys.exit(70)
+
+# fsbpyr refuses a start beyond the copies of the executable that one user may run at once, by
+# default 4 per CPU and 16, at least 64 and at most 1024. Every module that Ansible runs on
+# localhost is such a copy and inherits this environment, so the modules get fsbpyr's highest
+# limit, unless the caller set one. This command itself was checked against the caller's.
+if not os.environ.get("FSBPYR_MAX_INSTANCES"):
+    os.environ["FSBPYR_MAX_INSTANCES"] = "4096"
+
 
 def _coerce_c_locale() -> None:
     """Coerce the C locale to a UTF-8 one as CPython does at its start (PEP 538)."""

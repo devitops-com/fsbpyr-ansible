@@ -15,11 +15,14 @@ released yet: you build the file yourself.
   fsbpyr stops on the unknown key. The first build fetches the locked
   distributions from PyPI unless uv's cache already has them.
 - To run: Linux on x86-64 with glibc 2.34 or later and `libgcc_s.so.1`, as
-  fsbpyr reports for the built file. The implicit localhost, the one that no
-  inventory names, needs no other Python on the controller. A host of an
-  inventory that uses the local connection needs a Python on the controller
-  or the setting of [Localhost in an inventory](#localhost-in-an-inventory).
-  Hosts reached over SSH need their own Python, as with any Ansible.
+  fsbpyr reports for the built file. Without `libgcc_s.so.1` every command
+  refuses to start; see
+  [Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
+  The implicit localhost, the one that no inventory names, needs no other
+  Python on the controller. A host of an inventory that uses the local
+  connection needs a Python on the controller or the setting of
+  [Localhost in an inventory](#localhost-in-an-inventory). Hosts reached over
+  SSH need their own Python, as with any Ansible.
 
 ## Building
 
@@ -108,6 +111,68 @@ environment variable applies to every host without a value of its own.
 `ansible-pull` without `-i` runs its playbook on the implicit localhost and
 needs no Python.
 
+### Many copies at once
+
+fsbpyr limits how many copies of the executable one user runs at once. It
+counts every start of the file, through any link or name, and the copies of
+each user apart. Each module that Ansible runs on the implicit localhost, or
+on a host whose `ansible_python_interpreter` is the executable, is a copy.
+Ansible's workers are not: they are forks of the command and share its copy.
+The default limit is 4 per CPU that the process may run on, plus 16, at least
+64 and at most 1024, so 112 on 24 CPUs. The environment variable
+`FSBPYR_MAX_INSTANCES` sets it, at most 4096; `0` turns it off, and other
+starts then do not count that copy. There is no build setting. A start
+beyond the limit exits with status 70 and prints this line, N being the
+limit:
+
+```
+fsbpyr: refusing to start: N copies of this app are running already, as many as this user may run at once (does the app keep starting itself?); if it needs more, set FSBPYR_MAX_INSTANCES to a higher number
+```
+
+A module refused so fails its task with `Module result deserialization
+failed: No start of json char found`; the line is in the task's
+`module_stderr`, and its `rc` is 70.
+
+When the caller's environment has no `FSBPYR_MAX_INSTANCES`, or an empty one,
+`app/fsbpyr_ansible/__init__.py` sets it to 4096 in the command's
+environment. The modules that the command starts on the controller, through
+the local connection, inherit it, and so do the programs that their tasks
+run. A value the caller set is kept. With the current build, a play of 100
+hosts with the local connection and the executable as their Python, each
+running `sleep 2`, with `-f 100` and a default limit of 64 (under
+`taskset -c 0-11`), passed on all 100 hosts. With `FSBPYR_MAX_INSTANCES=20`
+set by the caller it failed on 81 hosts, with the line above for 20 copies.
+The build before, which set no value, failed on 37 hosts of that play; how
+many fail depends on how the starts of the modules overlap.
+
+The command itself is checked against its caller's environment, before
+Python starts. A command started while many copies run, such as a second run
+from cron or a CI job beside a play with many forks, is refused at the default
+limit unless its caller sets `FSBPYR_MAX_INSTANCES`. With the current build,
+while such a play ran 100 modules, `ansible --version` under
+`taskset -c 0-11` exited with status 70 and the line above for 64 copies, and
+with `FSBPYR_MAX_INSTANCES=4096` it started.
+
+sudo with its `env_reset` default does not pass the variable on: a module run
+through become with sudo sees none, and its copies count for the user it
+becomes, at that user's default limit. `environment:` on the play or on the
+task reaches the module:
+
+```yaml
+- name: A task as another user
+  ansible.builtin.command: id -un
+  become: true
+  become_user: worker
+  environment:
+    FSBPYR_MAX_INSTANCES: "4096"
+```
+
+With the current build in a Debian 13 container, as root becoming another
+user through sudo, pipelining off and on, a module saw no value without that
+setting, and 4096 with it on the task or on the play. A play of 100 such hosts
+with `-f 100` and a default limit of 64 failed on 36 or 37 hosts in a run
+without it, and on none with it on the play.
+
 ## Installing on another machine
 
 Copy `dist/fsbpyr-ansible` to the target and link it by each command's name,
@@ -141,8 +206,12 @@ FSBPYR_SELFTEST=natives "$DEST"/fsbpyr-ansible
 ```
 
 On the build machine, with the first five collections, this printed `fsbpyr
-selftest: all natives load (4 extensions)` and exited with status 0. The
-current build was built and run on Debian 13 on x86-64 with glibc 2.41, and on
+selftest: all natives load (4 extensions)` and exited with status 0; with the
+current build, `(7 extensions)`. It checks the machine's libraries, not the
+cache; see
+[Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
+The current build was built and run on Debian 13 on x86-64 with glibc 2.41,
+and run in the Debian 12 and Debian 13 containers that this README names; on
 no other machine or distribution.
 
 ## How it differs from Ansible in a venv
@@ -169,13 +238,22 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
    Python interpreter, with and without pipelining. A host of an inventory
    gets Ansible's interpreter discovery, also with the local connection, as
    in a venv; see [Localhost in an inventory](#localhost-in-an-inventory).
+7. A command refuses to start, with status 70, when cryptography's compiled
+   library does not load, where Ansible itself goes on without it; see
+   [Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
+8. Every copy of the executable, a module on localhost too, counts against
+   fsbpyr's limit of copies per user, and the commands set
+   `FSBPYR_MAX_INSTANCES=4096` in their environment when the caller set
+   none; see [Many copies at once](#many-copies-at-once).
 
 ansible-core is not modified. The commands start through
 `app/fsbpyr_ansible/__init__.py`, which adds the directory of the packed
-collections to `sys.path`, sets the warning filter, coerces the C locale as
-CPython does, makes `sys.argv[0]` of the named form the command's link beside
-the executable (both in [Running the commands](#running-the-commands)), and
-then calls each command's own `main()`.
+collections to `sys.path`, sets the warning filter, loads cryptography's
+compiled library or refuses to start, sets `FSBPYR_MAX_INSTANCES` when the
+caller set none, coerces the C locale as CPython does, makes `sys.argv[0]` of
+the named form the command's link beside the executable (both in
+[Running the commands](#running-the-commands)), and then calls each command's
+own `main()`.
 
 ## What is inside and what is not
 
@@ -185,6 +263,24 @@ Inside: ansible-core 2.22.1, its locked dependencies (cffi 2.1.1, cryptography
 collections of the next section and the Python libraries `app/pyproject.toml`
 adds for them. `fsbpyr inspect dist/fsbpyr-ansible` shows
 what a given file contains and the commit it was built from.
+
+For community.docker, `app/pyproject.toml` adds requests 2.34.2, which
+brought into `app/uv.lock` what it requires: certifi 2026.11.20,
+charset-normalizer 3.5.3, idna 3.22 and urllib3 2.8.1. charset-normalizer
+has two compiled modules, which need only the C library. certifi's CA bundle
+is a file, and fsbpyr unpacks certifi into the cache at its first import
+(0.2 MB). community.docker carries its own copy of the Docker SDK for Python,
+which needs requests; its modules that talk to the daemon through that copy,
+`docker_host_info` among them, and the inventory plugin `docker_containers`
+use it. Not inside: the Docker SDK for Python itself (the PyPI package
+docker), which the modules `docker_config`, `docker_node`,
+`docker_node_info`, `docker_secret`, `docker_swarm`, `docker_swarm_info`,
+`docker_swarm_service` and `docker_swarm_service_info` and the inventory
+plugin `docker_swarm` need, and paramiko, which the collection's
+documentation names for a daemon reached over SSH without `use_ssh_client`.
+`ansible localhost -m community.docker.docker_swarm_info` fails with `Failed
+to import the required Python library (Docker SDK for Python:
+docker>=5.0.0)`.
 
 `ansible-test` is dropped. It is the tool for testing Ansible and collections,
 not for running them, and on an earlier build it did not start from the packed
@@ -218,6 +314,15 @@ Collections ship their own tests, and these are packed too: 3,565 of the
 `ansible --version` does not show where the packed collections are: its
 `ansible collection location` lists only the configured paths.
 `ansible-galaxy collection list` shows them, in the cache directory.
+
+community.docker's module `docker_host_info`, run on localhost, and its
+inventory plugin `docker_containers`, which runs in the command, get as far as
+the Docker daemon with the requests inside (see
+[What is inside and what is not](#what-is-inside-and-what-is-not)). On the
+build machine, where no daemon runs, both stopped at the connection:
+`Error connecting: Error while fetching server API version: ('Connection
+aborted.', FileNotFoundError(2, 'No such file or directory'))`. They have not
+been run against a daemon.
 
 ### Adding a collection
 
@@ -275,7 +380,10 @@ The Python libraries of a collection added by hand are not packed, nor are
 those that its `requirements.txt` does not list. For example,
 community.general's `json_query` filter needs jmespath, which is not inside.
 Add such a library to `dependencies` in `app/pyproject.toml`, run `uv lock` in
-`app/`, then `make build`.
+`app/`, then `make build`. requests, for community.docker, which has no
+`requirements.txt` and names its libraries in `meta/ee-requirements.txt`, was
+added so, with `UV_PYTHON_DOWNLOADS=never uv add --project app --no-sync
+requests`, which does both steps as `add_collection.py` does.
 
 ## The cache
 
@@ -321,6 +429,60 @@ that user; or, where the machine has a Python, `ansible_python_interpreter:
 fsbpyr's manual says the executable refuses to start (status 70) when its
 cache directory is owned by another user or others may write to it.
 
+### Compiled libraries that do not load
+
+The system's loader loads the compiled libraries from the cache. From a cache
+on a file system mounted `noexec` none of the seven loads, and without
+`libgcc_s.so.1` those of cryptography and rpds do not. Ansible catches the
+`ImportError` and goes on without the library. With the build before the
+check that follows, `ansible --version` showed `pyyaml version = 6.0.5
+(without libyaml)` on a `noexec` cache, `ansible-vault encrypt` stopped with
+`ansible-vault requires the cryptography library in order to function` in
+both cases, and `ansible localhost -m ping` passed.
+
+Every command imports cryptography's compiled library at its start, so
+`app/fsbpyr_ansible/__init__.py` loads it first, and the command refuses to
+start when that fails: it prints one line on stderr and exits with status 70,
+the status of fsbpyr's own refusals. With the current build in Debian 12
+containers, each of the nine commands with `--version`, the named form,
+`ansible localhost -m ping`, `ansible-playbook` and `ansible-vault encrypt`
+did so, in both cases. On a `tmpfs` mounted `noexec` at `/c`, with
+`FSBPYR_CACHE_DIR=/c`, fsbpyr's message names the mount and what to do
+(HASH stands for a directory name of the build):
+
+```
+fsbpyr-ansible: cannot start: cryptography does not load: /c/runtime/HASH/site/cryptography/hazmat/bindings/_rust.abi3.so: failed to map segment from shared object; the native cache /c is on a noexec mount, set FSBPYR_CACHE_DIR to another directory
+```
+
+With a library directory that lacked `libgcc_s.so.1`, the line ends with
+what to do. fsbpyr adds the glibc versions to the loader's message; they are
+not the cause:
+
+```
+fsbpyr-ansible: cannot start: cryptography does not load: libgcc_s.so.1: cannot open shared object file: No such file or directory; the build requires glibc 2.34, this system has glibc 2.36; install the missing library
+```
+
+Another cause is printed as the loader gives it, with nothing added: with an
+empty file in place of `libgcc_s.so.1`, the line ends with
+`/lib/x86_64-linux-gnu/libgcc_s.so.1: file too short`.
+
+The check is in the commands only. A module that the executable runs on
+localhost as its Python is not checked: when its cache is on a `noexec`
+mount, because the home of the user that a task becomes is there or because
+`FSBPYR_CACHE_DIR` in the task's environment names such a directory, the
+module runs without the compiled libraries and without a message. With the
+current build, the command's cache on an ordinary file system, `command` and
+`copy` passed in a Debian 12 container with the tasks' `FSBPYR_CACHE_DIR` on
+a `noexec` `tmpfs`; so did `command`, `setup` and `copy` in a Debian 13
+container, as root becoming through sudo a user whose home was on such a
+`tmpfs`, pipelining off and on. The executable run as Python with either
+cache had pyyaml without libyaml.
+
+`FSBPYR_SELFTEST=natives` names a missing `libgcc_s.so.1`, together with the
+two libraries that need it, and exits with status 1. It does not load from
+the cache: on the `noexec` cache it printed `fsbpyr selftest: all natives
+load (7 extensions)` and exited with status 0.
+
 ## Security note
 
 The executable is built with fsbpyr's `python-interpreter` setting, so that
@@ -347,6 +509,9 @@ so their number grows with the list; the script ends with the line
 - `setup` on a host of an inventory file with the local connection and
   `ansible_python_interpreter` set to `{{ ansible_playbook_python }}`, which
   must report the executable as the module's Python.
+- `setup` on localhost, whose module must see `FSBPYR_MAX_INSTANCES=4096`
+  when the caller's environment has none or an empty one, and the caller's
+  value, 1000, when it has one.
 - `ansible-playbook` with ordinary tasks: fact gathering, tempfile, file,
   copy, template, lineinfile, stat, command, shell, a loop, `when`, block with
   rescue and always, a handler, assert and a file lookup.
@@ -368,12 +533,32 @@ so their number grows with the list; the script ends with the line
 - A playbook that parses text with `ansible.utils.cli_parse` and the parser
   `ansible.utils.ttp`, and checks the parsed values. When `collections.yml`
   lacks ansible.utils, the script prints that it skips this check.
+- `ansible localhost -m community.docker.docker_host_info`, and
+  `ansible-inventory --list` with `ANSIBLE_INVENTORY_UNPARSED_FAILED=1` and
+  `tests/smoke/inventory.docker.yml`, an inventory of the plugin
+  `community.docker.docker_containers`. Each passes when it succeeds or stops
+  at the connection to the Docker daemon (`Error while fetching server API
+  version`), which the machine need not run; a missing Python library fails
+  it. When `collections.yml` lacks community.docker, the script prints that
+  it skips these two checks.
 
 Not tested with the current build: hosts over SSH, become other than the
-case in [The cache](#the-cache), a comparison of output with a venv other
-than the one for the locale below, other machines and distributions,
-`ansible-console` beyond `--version`, and the plugins of the collections
-other than the module, filter, lookup, callback and parser named above.
+cases in [The cache](#the-cache) and
+[Many copies at once](#many-copies-at-once), become methods other than sudo,
+a comparison of output with a venv other than the one for the locale below,
+machines and distributions other than those named here, `ansible-console`
+beyond `--version`, the plugins of the collections other than the module,
+filter, lookup, callback and parser named above and the two of
+community.docker, and community.docker against a Docker daemon.
+
+By hand, not by `make smoke`, with the current build: the plays of
+[Many copies at once](#many-copies-at-once), and the containers of it and of
+[Compiled libraries that do not load](#compiled-libraries-that-do-not-load).
+In a Debian 12 container with an ordinary cache, the commands of the second
+all succeeded. On the build machine, the nine commands' `--version` showed
+the same as with the build before, apart from paths, and ten starts of
+`ansible --version` took 199.4 ms on average, against 200.5 ms with the build
+before.
 
 By hand, not by `make smoke`, with the current build under `env -i`: in the
 venv `build/galaxy/venv` and in the executable, `ansible --version` gave the

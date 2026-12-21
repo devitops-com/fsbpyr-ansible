@@ -22,6 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   interpreter, with and without pipelining, and need no other Python on the
   controller. A host of an inventory, also with the local connection, does
   so with `ansible_python_interpreter: "{{ ansible_playbook_python }}"`.
+- The commands set `FSBPYR_MAX_INSTANCES` to 4096 in their environment when
+  the caller set none, so the modules they start on localhost, each a copy
+  of the executable, are not refused at fsbpyr's default limit of copies
+  per user, 64 or more. A value the caller set is kept.
+- A command refuses to start, with status 70 and one line on stderr that
+  says what to do, when cryptography's compiled library does not load: from
+  a cache on a file system mounted `noexec`, or without `libgcc_s.so.1`.
+  Ansible itself would go on without it, and `ansible-vault` would stop.
 - The commands start with no locale variable set and with `LANG=C`: as
   CPython does in a venv (PEP 538), when `LC_ALL` is not set, the C locale
   is coerced to the first of `C.UTF-8`, `C.utf8` and `UTF-8` that the C
@@ -37,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   community.library_inventory_filtering_v1 1.1.5, packed into the executable.
   Ansible finds them after its configured collection paths, so collections
   installed the usual way take precedence.
+- The Python library requests 2.34.2, with certifi, charset-normalizer,
+  idna and urllib3, for community.docker: its module `docker_host_info` and
+  its inventory plugin `docker_containers` get as far as the Docker daemon.
+  Its modules and inventory plugin for swarms, nodes, configs and secrets
+  need the Docker SDK for Python, which is not inside.
 - `collections.yml` lists the packed collections. `make build` fetches them
   from Ansible Galaxy when the file or `app/uv.lock` changes.
 - `add_collection.py --name NAMESPACE.COLLECTION [--version X.Y.Z]` adds a
