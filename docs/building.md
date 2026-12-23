@@ -138,8 +138,7 @@ A tree unpacked from the source archive has no `.git`, and reports
 `modified unknown` where the list says `modified no`; see
 [What an executable says about
 itself](contents.md#what-an-executable-says-about-itself).
-That was run with an archive of local `git archive`. Whether the archives
-that GitHub and GitLab make for a tag fill in `archived-commit.txt` too was
-not checked before the first release; step 8 of
-[Releasing](maintenance.md#releasing) checks it, and this paragraph is then
-corrected to what was found.
+For `v0.1.0`, the tar.gz and the zip that GitHub makes, and those that GitLab
+makes, all held the commit and the tag in `archived-commit.txt`. A build from
+GitHub's tar.gz differed from the attached list in that one line; no build
+was made from the other three.

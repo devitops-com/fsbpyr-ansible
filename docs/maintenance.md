@@ -184,5 +184,10 @@ whose `main` was ahead, `git push --atomic` exited with status 1, with
 An untracked file and a commit after the tag were each refused in about
 0.03 s. In another scratch clone, `git fetch --multiple origin hub` and the
 test of step 1 passed, the test exited with status 1 for a `hub` whose `main`
-had a commit more, and step 3 with 0.2.0 changed one line in each file. Not
-run: gh, a push to GitLab or GitHub, and whether either takes `--atomic`.
+had a commit more, and step 3 with 0.2.0 changed one line in each file. At
+the release of 0.1.0, GitLab and GitHub both took the push with `--atomic`,
+and `main` and the tag were then on each; `gh release create` exited with
+status 0, and the release had the notes and the one attached file. A shallow
+clone of the tag from GitHub, built on the same machine with the same fsbpyr
+and uv, gave no difference to that file. Not seen: a push that GitLab or
+GitHub rejects.
