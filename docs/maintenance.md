@@ -63,9 +63,10 @@ that of ansible-core, and changes only in the commit of a release. It stays
 at 0.y.z until the maintainer declares 1.0.0. z rises for fixes and for pins
 moved within upstream's own patch level: a patch release of the pinned minor
 of ansible-core, a patch release of a Python library, and a patch release of
-a collection. y rises for a new minor of ansible-core; a collection added,
-removed or moved to a new major release; a new minor of CPython; a higher
-minimum of fsbpyr; and new behaviour of the executable.
+a collection. y rises for a new minor of ansible-core; a Python library moved
+to a new minor or major release; a collection added, removed or moved to a new
+minor or major release; a new minor of CPython; a higher minimum of fsbpyr;
+and new behaviour of the executable.
 
 Once, before the first release:
 
