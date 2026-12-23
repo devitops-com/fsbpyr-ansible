@@ -20,7 +20,6 @@ No executable is published. A release of this project is the repository at
 an annotated tag `vX.Y.Z`, its section of `CHANGELOG.md`, and one file
 attached to the release on GitHub: the list of what a build from the tag
 packs, each with its version; see [Releasing](docs/maintenance.md#releasing).
-No release has been made yet.
 
 ## Quick start
 
