@@ -147,6 +147,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   executable that starts, and is moved over a copy of the old one, while a
   play runs. It needs about 7 GB of free memory, and stops before its
   checks with less than 8 GiB available.
+- `tests/vm/run.sh dist|venv [NAME]`, which no make target runs, makes two
+  VMs with qemu, Debian 13 and Rocky 10, installs Apache with a static page
+  and WordPress with an article on both at the same time over SSH, and then
+  runs 150 modules at the same moment on the controller, with the executable
+  or, to compare with, a venv of the same lock and collections. It needs
+  `make build` before, KVM, qemu, cloud-localds, ssh, the network and 14 GB
+  of free memory, for the venv also uv, and keeps its state and logs in
+  `build/vm`.
 - `collections.sha256` records the SHA-256 of `FILES.json` and
   `MANIFEST.json` of each packed collection, and so of each of its files,
   which `ansible-galaxy` checks against `FILES.json`. When the collections

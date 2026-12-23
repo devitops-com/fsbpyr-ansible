@@ -1,0 +1,442 @@
+# Two new VMs, Debian 13 and Rocky 10, and Apache, WordPress and an article on both at the same time
+# over SSH; then 150 visitors on the controller at the same moment, who get the articles.
+# tests/vm/run.sh runs this playbook on inventory.yml and sets vm_state, the directory of the run,
+# and vm_downloads, the directory of the downloads that runs share. A failure on one host ends the
+# playbook for all, so that both VMs are left as they are. All secrets are made for the run and end
+# with its VMs: nothing is hidden from the logs.
+- name: Two new VMs
+  hosts: vms
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Make and boot them on the controller
+      delegate_to: localhost
+      block:
+        - name: Fetch the cloud image
+          ansible.builtin.get_url:
+            url: "{{ vm_images }}/{{ vm_image }}"
+            checksum: "{{ vm_image_checksum }}"
+            dest: "{{ vm_downloads }}/{{ vm_image }}"
+            mode: "0644"
+
+        - name: Make the directory of the VM
+          ansible.builtin.file:
+            path: "{{ vm_dir }}"
+            state: directory
+            mode: "0755"
+
+        - name: Make the login key and the host key
+          community.crypto.openssh_keypair:
+            path: "{{ vm_dir }}/{{ item }}"
+            type: ed25519
+          loop: [login_key, host_key]
+
+        - name: Make the host key known
+          ansible.builtin.known_hosts:
+            path: "{{ vm_dir }}/known_hosts"
+            name: "[127.0.0.1]:{{ ansible_port }}"
+            key: "[127.0.0.1]:{{ ansible_port }} {{ lookup('ansible.builtin.file', vm_dir ~ '/host_key.pub') }}"
+
+        - name: Write down the login for run.sh, which shows it after a failure
+          ansible.builtin.copy:
+            content: >-
+              ssh {{ ansible_ssh_common_args }} -i {{ ansible_ssh_private_key_file }}
+              -p {{ ansible_port }} {{ ansible_user }}@{{ ansible_host }}
+            dest: "{{ vm_dir }}/login"
+            mode: "0644"
+
+        - name: Write the configuration of the first boot
+          ansible.builtin.template:
+            src: user-data.j2
+            dest: "{{ vm_dir }}/user-data"
+            mode: "0600"
+
+        - name: Make the disk that cloud-init reads it from
+          ansible.builtin.command:
+            cmd: cloud-localds {{ vm_dir }}/seed.img {{ vm_dir }}/user-data
+            creates: "{{ vm_dir }}/seed.img"
+
+        - name: Make the VM's disk on top of the image
+          ansible.builtin.command:
+            cmd: qemu-img create -f qcow2 -F qcow2 -b {{ vm_downloads }}/{{ vm_image }} {{ vm_dir }}/disk.qcow2 20G
+            creates: "{{ vm_dir }}/disk.qcow2"
+
+        - name: Boot the VM
+          ansible.builtin.command:
+            cmd: >-
+              qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 4096
+              -drive file={{ vm_dir }}/disk.qcow2,if=virtio,format=qcow2
+              -drive file={{ vm_dir }}/seed.img,if=virtio,format=raw,readonly=on
+              -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{{ ansible_port }}-:22,hostfwd=tcp:127.0.0.1:{{ vm_web_port }}-:80
+              -display none -monitor none -serial file:{{ vm_dir }}/console.log
+              -daemonize -pidfile {{ vm_dir }}/qemu.pid
+            creates: "{{ vm_dir }}/qemu.pid"
+
+        # qemu accepts a connection before the VM does: only the banner is sshd's
+        - name: Wait for sshd
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: "{{ ansible_port }}"
+            search_regex: OpenSSH
+
+    - name: Wait for the end of the first boot
+      ansible.builtin.command:
+        cmd: cloud-init status --wait --long
+      changed_when: false
+
+- name: Apache, WordPress and an article
+  hosts: vms
+  become: true
+  any_errors_fatal: true
+  vars:
+    vm_wordpress: /var/www/wordpress
+    vm_wordpress_version: "7.2"
+    vm_wp_cli_version: "3.0.1"
+    vm_page_marker: "{{ lookup('ansible.builtin.password', vm_dir ~ '/secrets/page_marker', chars=['ascii_letters', 'digits']) }}"
+    vm_article_marker: "{{ lookup('ansible.builtin.password', vm_dir ~ '/secrets/article_marker', chars=['ascii_letters', 'digits']) }}"
+    vm_database_password: "{{ lookup('ansible.builtin.password', vm_dir ~ '/secrets/database', chars=['ascii_letters', 'digits']) }}"
+    vm_admin_password: "{{ lookup('ansible.builtin.password', vm_dir ~ '/secrets/admin', chars=['ascii_letters', 'digits']) }}"
+    vm_page: |
+      <!DOCTYPE html>
+      <html lang="en"><title>Static page</title><p>{{ vm_page_marker }}</p></html>
+    # no quotes, dashes or ampersands: WordPress shows those in another form
+    vm_article_title: Crème brûlée für Jürgen 🍮
+    vm_article_text: "Žluťoučký kůň, smørrebrød, Ελλάδα, 日本語, 🚀 {{ vm_article_marker }}"
+  handlers:
+    - name: Restart Apache
+      ansible.builtin.service:
+        name: "{{ vm_apache }}"
+        state: restarted
+  tasks:
+    - name: Work, and collect the evidence also when a step fails
+      block:
+        # with pipelining Python reads the module from its standard input, without it from a file
+        - name: Check that pipelining is on or off, as run.sh set it
+          ansible.builtin.shell:
+            cmd: tr '\0' ' ' </proc/$PPID/cmdline
+          register: vm_python
+          changed_when: false
+          failed_when: >-
+            ('AnsiballZ_' in vm_python.stdout) ==
+            (lookup('ansible.builtin.env', 'ANSIBLE_PIPELINING') | bool)
+
+        - name: Install Apache
+          ansible.builtin.package:
+            name: "{{ vm_apache }}"
+            update_cache: true
+
+        - name: Start Apache
+          ansible.builtin.service:
+            name: "{{ vm_apache }}"
+            state: started
+            enabled: true
+
+        - name: Deploy the static page
+          ansible.builtin.copy:
+            content: "{{ vm_page }}"
+            dest: /var/www/html/index.html
+            mode: "0644"
+
+        - name: Get the static page from the controller
+          ansible.builtin.uri:
+            url: "{{ vm_url }}/"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          register: vm_static
+
+        - name: Check that it is exactly this page
+          ansible.builtin.assert:
+            that: vm_static.content == vm_page
+
+        # acl lets Ansible without pipelining become a user other than root and the one of the login
+        - name: Install MariaDB, PHP and the extensions that WordPress recommends
+          ansible.builtin.package:
+            name: "{{ ['acl', 'mariadb-server'] + vm_php_packages }}"
+
+        - name: Start MariaDB
+          ansible.builtin.service:
+            name: mariadb
+            state: started
+            enabled: true
+
+        - name: Look for the database user
+          ansible.builtin.command:
+            cmd: mariadb --batch --execute "SELECT User FROM mysql.user WHERE User = 'wordpress'"
+          register: vm_database_user
+          changed_when: false
+
+        - name: Make the database and its user
+          ansible.builtin.command:
+            cmd: mariadb
+            stdin: |
+              CREATE DATABASE IF NOT EXISTS wordpress CHARACTER SET utf8mb4;
+              CREATE USER wordpress@localhost IDENTIFIED BY '{{ vm_database_password }}';
+              GRANT ALL ON wordpress.* TO wordpress@localhost;
+          when: vm_database_user.stdout == ''
+
+        - name: Fetch WordPress and WP-CLI to the controller
+          ansible.builtin.get_url:
+            url: "{{ item.url }}"
+            checksum: "sha256:{{ item.sha256 }}"
+            dest: "{{ vm_downloads }}/{{ item.url | ansible.builtin.basename }}"
+            mode: "0644"
+          loop:
+            # the archive with this SHA-256 has the SHA-1 that wordpress.org publishes
+            - url: https://wordpress.org/wordpress-{{ vm_wordpress_version }}.tar.gz
+              sha256: acacf7a3a824549863e0815ad0f6b2733af8e57483957d44144bf1ba0fa8fc40
+            - url: https://github.com/wp-cli/wp-cli/releases/download/v{{ vm_wp_cli_version }}/wp-cli-{{ vm_wp_cli_version }}.phar
+              sha256: 9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161
+          delegate_to: localhost
+          become: false
+          run_once: true
+
+        - name: Unpack WordPress
+          ansible.builtin.unarchive:
+            src: "{{ vm_downloads }}/wordpress-{{ vm_wordpress_version }}.tar.gz"
+            dest: /var/www
+            owner: "{{ vm_apache_user }}"
+            group: "{{ vm_apache_user }}"
+
+        - name: Install WP-CLI
+          ansible.builtin.copy:
+            src: "{{ vm_downloads }}/wp-cli-{{ vm_wp_cli_version }}.phar"
+            dest: /usr/local/bin/wp
+            mode: "0755"
+
+        - name: Configure WordPress
+          ansible.builtin.template:
+            src: wp-config.php.j2
+            dest: "{{ vm_wordpress }}/wp-config.php"
+            owner: root
+            group: "{{ vm_apache_user }}"
+            mode: "0640"
+
+        - name: Configure the site
+          ansible.builtin.template:
+            src: wordpress.conf.j2
+            dest: "{{ vm_apache_site }}"
+            mode: "0644"
+          notify: Restart Apache
+
+        - name: Enable what Rocky's Apache has enabled already
+          when: ansible_facts.os_family == 'Debian'
+          notify: Restart Apache
+          block:
+            - name: Enable mod_rewrite
+              community.general.apache2_module:
+                name: rewrite
+
+            - name: Enable the site
+              ansible.builtin.file:
+                src: ../sites-available/wordpress.conf
+                dest: /etc/apache2/sites-enabled/wordpress.conf
+                state: link
+
+            - name: Disable the site of the static page
+              ansible.builtin.file:
+                path: /etc/apache2/sites-enabled/000-default.conf
+                state: absent
+
+        - name: Restart Apache now
+          ansible.builtin.meta: flush_handlers
+
+        - name: Install WordPress with WP-CLI
+          become_user: "{{ vm_apache_user }}"
+          block:
+            - name: Compare the files with the checksums of wordpress.org
+              ansible.builtin.command:
+                cmd: /usr/local/bin/wp core verify-checksums
+                chdir: "{{ vm_wordpress }}"
+              changed_when: false
+
+            - name: Look whether WordPress is installed
+              ansible.builtin.command:
+                cmd: /usr/local/bin/wp core is-installed
+                chdir: "{{ vm_wordpress }}"
+              register: vm_installed
+              changed_when: false
+              failed_when: vm_installed.rc not in [0, 1]
+
+            - name: Install WordPress
+              ansible.builtin.command:
+                cmd: >-
+                  /usr/local/bin/wp core install --url={{ vm_url }} --title=Test --admin_user=admin
+                  --admin_email=admin@example.com --skip-email --prompt=admin_password
+                chdir: "{{ vm_wordpress }}"
+                stdin: "{{ vm_admin_password }}"
+              when: vm_installed.rc == 1
+
+            - name: Use links without a query string
+              ansible.builtin.command:
+                cmd: /usr/local/bin/wp rewrite structure /%postname%/
+                chdir: "{{ vm_wordpress }}"
+
+            - name: Make an application password
+              ansible.builtin.command:
+                cmd: /usr/local/bin/wp user application-password create admin ansible --porcelain
+                chdir: "{{ vm_wordpress }}"
+              register: vm_application_password
+
+        - name: Write and publish an article from the controller
+          delegate_to: localhost
+          become: false
+          block:
+            - name: Create the article as a draft
+              ansible.builtin.uri:
+                url: "{{ vm_url }}/wp-json/wp/v2/posts"
+                method: POST
+                url_username: admin
+                url_password: "{{ vm_application_password.stdout }}"
+                force_basic_auth: true
+                body_format: json
+                body:
+                  title: "{{ vm_article_title }}"
+                  content: "<p>{{ vm_article_text }}</p>"
+                  status: draft
+                status_code: 201
+              register: vm_draft
+              changed_when: true
+
+            - name: Ask for the draft as an anonymous visitor
+              ansible.builtin.uri:
+                url: "{{ vm_url }}/?p={{ vm_draft.json.id }}"
+                status_code: 404
+                return_content: true
+              register: vm_hidden
+
+            - name: Get the front page before the publication
+              ansible.builtin.uri:
+                url: "{{ vm_url }}/"
+                return_content: true
+              register: vm_front_before
+
+            - name: Check that neither page shows the draft
+              ansible.builtin.assert:
+                that:
+                  - vm_draft.json.status == 'draft'
+                  - vm_article_title not in item.content
+                  - vm_article_marker not in item.content
+              loop: "{{ [vm_hidden, vm_front_before] }}"
+
+            - name: Publish the article
+              ansible.builtin.uri:
+                url: "{{ vm_url }}/wp-json/wp/v2/posts/{{ vm_draft.json.id }}"
+                method: POST
+                url_username: admin
+                url_password: "{{ vm_application_password.stdout }}"
+                force_basic_auth: true
+                body_format: json
+                body:
+                  status: publish
+              register: vm_published
+              changed_when: true
+
+            - name: Get the article as an anonymous visitor
+              ansible.builtin.uri:
+                url: "{{ vm_published.json.link }}"
+                return_content: true
+              register: vm_public
+
+            - name: Get the front page after the publication
+              ansible.builtin.uri:
+                url: "{{ vm_url }}/"
+                return_content: true
+              register: vm_front
+
+            - name: Check the article and that the front page lists it
+              ansible.builtin.assert:
+                that:
+                  - vm_public.url == vm_published.json.link
+                  - vm_article_title in vm_public.content
+                  - vm_article_text in vm_public.content
+                  - vm_article_title in vm_front.content
+                  - vm_published.json.link in vm_front.content
+
+        - name: Tell the visitors about the article
+          ansible.builtin.set_fact:
+            vm_article:
+              link: "{{ vm_published.json.link }}"
+              title: "{{ vm_article_title }}"
+              text: "{{ vm_article_text }}"
+      always:
+        - name: Collect the evidence
+          ansible.builtin.import_tasks: evidence.yml
+
+- name: Visitors at the same moment
+  hosts: visitors
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    # the VMs take turns
+    vm_visited: "{{ groups.vms[groups.visitors.index(inventory_hostname) % groups.vms | length] }}"
+  tasks:
+    - name: Make the directory where they meet
+      ansible.builtin.file:
+        path: "{{ vm_state }}/visitors"
+        state: directory
+        mode: "0755"
+      run_once: true
+
+    # each leaves a file and waits for the files of all: that ends well only when the modules of
+    # all of them run at the same moment, with the kind dist each in a copy of the executable
+    - name: Wait until all visitors are there
+      ansible.builtin.shell:
+        cmd: >-
+          touch {{ inventory_hostname }} && timeout 120 sh -c
+          'until [ "$(ls | wc -l)" -eq {{ groups.visitors | length }} ]; do sleep 1; done'
+        chdir: "{{ vm_state }}/visitors"
+
+    - name: Get the article
+      ansible.builtin.uri:
+        url: "{{ hostvars[vm_visited].vm_article.link }}"
+        return_content: true
+      register: vm_visit
+
+    - name: Check its title and its text
+      ansible.builtin.assert:
+        that:
+          - vm_visit.url == hostvars[vm_visited].vm_article.link
+          - hostvars[vm_visited].vm_article.title in vm_visit.content
+          - hostvars[vm_visited].vm_article.text in vm_visit.content
+
+- name: The end of the VMs, after success only
+  hosts: vms
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Check that SELinux still enforces its policy
+      ansible.builtin.command:
+        cmd: getenforce
+      register: vm_selinux
+      changed_when: false
+      failed_when: vm_selinux.stdout != 'Enforcing'
+      when: ansible_facts.os_family == 'RedHat'
+
+    # after a failed visitor the visits are only in the logs on the VMs, which still run
+    - name: Collect the evidence again, now with the visits
+      ansible.builtin.import_tasks: evidence.yml
+
+    - name: Check that Ansible left no module file
+      ansible.builtin.assert:
+        that: vm_left.stdout == ''
+
+    - name: Power the VM off
+      community.general.shutdown:
+
+    - name: Delete the VM on the controller
+      delegate_to: localhost
+      become: false
+      block:
+        # which qemu removes at its end
+        - name: Wait for the end of its qemu
+          ansible.builtin.wait_for:
+            path: "{{ vm_dir }}/qemu.pid"
+            state: absent
+
+        - name: Delete its disks
+          ansible.builtin.file:
+            path: "{{ vm_dir }}/{{ item }}"
+            state: absent
+          loop: [disk.qcow2, seed.img]

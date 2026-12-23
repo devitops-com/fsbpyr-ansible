@@ -1,0 +1,15 @@
+#cloud-config
+# The first boot of the VM: a host key that known_hosts of the run has from the start, and one
+# user, with the login key of the run and sudo without a password.
+ssh_deletekeys: true
+ssh_keys:
+  ed25519_private: |
+    {{ lookup('ansible.builtin.file', vm_dir ~ '/host_key') | indent(4) }}
+  ed25519_public: {{ lookup('ansible.builtin.file', vm_dir ~ '/host_key.pub') }}
+users:
+  - name: ansible
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - {{ lookup('ansible.builtin.file', vm_dir ~ '/login_key.pub') }}

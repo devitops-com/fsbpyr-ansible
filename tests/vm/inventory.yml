@@ -1,0 +1,73 @@
+# The two VMs that site.yml makes, with all that differs between their distributions, and the
+# visitors, who read the articles on them. tests/vm/run.sh sets vm_state, the directory of the run,
+# and vm_ssh_port and vm_http_port, the ports on 127.0.0.1 that lead to the first VM; the next port
+# of each leads to the second.
+vms:
+  vars:
+    vm_dir: "{{ vm_state }}/{{ inventory_hostname }}"
+    vm_web_port: "{{ vm_http_port | int + groups.vms.index(inventory_hostname) }}"
+    vm_url: "http://127.0.0.1:{{ vm_web_port }}"
+    ansible_host: 127.0.0.1
+    ansible_port: "{{ vm_ssh_port | int + groups.vms.index(inventory_hostname) }}"
+    ansible_user: ansible
+    ansible_ssh_private_key_file: "{{ vm_dir }}/login_key"
+    # nothing of ~/.ssh and /etc/ssh; how connections are shared stays Ansible's default
+    ansible_ssh_common_args: >-
+      -F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile={{ vm_dir }}/known_hosts -o GlobalKnownHostsFile=/dev/null
+    # Ansible's default, in place of the directory that run.sh sets for the controller
+    ansible_remote_tmp: ~/.ansible/tmp
+  hosts:
+    debian13:
+      vm_images: https://cloud.debian.org/images/cloud/trixie/latest
+      vm_image: debian-13-genericcloud-amd64.qcow2
+      vm_image_checksum: "sha512:{{ vm_images }}/SHA512SUMS"
+      # the name of the package and of the service
+      vm_apache: apache2
+      vm_apache_user: www-data
+      vm_apache_logs: /var/log/apache2
+      vm_apache_site: /etc/apache2/sites-available/wordpress.conf
+      vm_php_packages:
+        - libapache2-mod-php
+        - php-cli
+        - php-curl
+        - php-gd
+        - php-imagick
+        - php-intl
+        - php-mbstring
+        - php-mysql
+        - php-xml
+        - php-zip
+      vm_list_packages: dpkg-query --show
+      vm_logs: [/var/log/apache2]
+    rocky10:
+      vm_images: https://dl.rockylinux.org/pub/rocky/10/images/x86_64
+      vm_image: Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
+      vm_image_checksum: "sha256:{{ vm_images }}/CHECKSUM"
+      vm_apache: httpd
+      vm_apache_user: apache
+      vm_apache_logs: /var/log/httpd
+      vm_apache_site: /etc/httpd/conf.d/wordpress.conf
+      # php-common has curl; Rocky's repositories have no imagick
+      vm_php_packages:
+        - php-cli
+        - php-fpm
+        - php-gd
+        - php-intl
+        - php-mbstring
+        - php-mysqlnd
+        - php-pecl-zip
+        - php-xml
+      vm_list_packages: rpm --query --all
+      vm_logs: [/var/log/httpd, /var/log/php-fpm, /var/log/audit/audit.log]
+
+# Their modules run on the controller, with the Python that runs Ansible: with the kind dist that is
+# the executable. They are more than the copies of it that fsbpyr lets one user run by default, 4 per
+# CPU and 16, on up to 33 CPUs: on more, they do not show that the entry point sets a higher limit.
+# ANSIBLE_FORKS in run.sh is their number.
+visitors:
+  hosts:
+    visitor-[001:150]:
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"

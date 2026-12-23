@@ -1,0 +1,13 @@
+<VirtualHost *:80>
+    DocumentRoot {{ vm_wordpress }}
+    <Directory {{ vm_wordpress }}>
+        Require all granted
+        # what WordPress itself would write to .htaccess, for links without a query string
+        RewriteEngine On
+        RewriteCond %{REQUEST_FILENAME} !-f
+        RewriteCond %{REQUEST_FILENAME} !-d
+        RewriteRule . /index.php [L]
+    </Directory>
+    ErrorLog {{ vm_apache_logs }}/error.log
+    CustomLog {{ vm_apache_logs }}/access.log combined
+</VirtualHost>

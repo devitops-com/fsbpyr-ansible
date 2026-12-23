@@ -1,0 +1,37 @@
+# The evidence of a VM, in evidence/ of the run: its logs, and what Ansible left in its temporary
+# directories there.
+- name: Write the journal and the list of packages to files
+  ansible.builtin.shell:
+    cmd: journalctl --no-pager >journal.txt && {{ vm_list_packages }} >packages.txt
+    chdir: /var/tmp
+
+# into the home of the user of the login, who fetches them: in /var/tmp, where every user may
+# write, root could not write a second time to a file that belongs to another user
+- name: Pack the logs
+  community.general.archive:
+    path: "{{ ['/var/tmp/journal.txt', '/var/tmp/packages.txt', '/var/log/cloud-init*'] + vm_logs }}"
+    dest: /home/ansible/logs.tar.gz
+    owner: ansible
+    mode: "0600"
+
+# as the user of the login, over sftp: as root it would be in the log, in base64
+- name: Fetch them
+  ansible.builtin.fetch:
+    src: /home/ansible/logs.tar.gz
+    dest: "{{ vm_state }}/evidence/{{ inventory_hostname }}/"
+    flat: true
+  become: false
+
+# raw, as without pipelining a module would find its own file there
+- name: Look for module files that were not removed
+  ansible.builtin.raw: find /home/ansible /root /var/tmp -path '*/ansible-tmp-*'
+  register: vm_left
+  changed_when: false
+
+- name: Write their names to a file beside the logs
+  ansible.builtin.copy:
+    content: "{{ vm_left.stdout }}"
+    dest: "{{ vm_state }}/evidence/{{ inventory_hostname }}/left.txt"
+    mode: "0644"
+  delegate_to: localhost
+  become: false

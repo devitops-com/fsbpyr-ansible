@@ -350,6 +350,23 @@ Compared with ansible-core 2.22.1 installed in a venv from the same lock file:
    fsbpyr's limit of copies per user, and the commands set
    `FSBPYR_MAX_INSTANCES=4096` in their environment when the caller set
    none; see [Many copies at once](#many-copies-at-once).
+9. A module that runs with the executable as its Python starts more slowly.
+   With the current build, a play that runs 60 `ping` modules on localhost
+   in a loop took 7.3 s against 6.1 s in a venv with pipelining, and 7.4 s
+   against 6.6 s without it: about 20 and 13 ms more for each module. With
+   150 of them at the same moment, a task took 0.3 to 0.4 s more. These
+   figures include any difference in the command's own start.
+10. Tracebacks, which Ansible shows for some errors or when
+    `ANSIBLE_DISPLAY_TRACEBACK` asks for them, begin with `File "<string>"`,
+    `File "<frozen _fsbpyr_boot>"` and, for a command,
+    `fsbpyr_ansible/__init__.py` in the cache, where a venv has its script.
+    Frames of the standard library can name a path inside the executable,
+    such as `dist/fsbpyr-ansible/multiprocessing/process.py`, which cannot
+    be opened.
+11. The files of the ansible package and of the packed collections are
+    read-only in the cache, with mode 0400, or 0500 for executable ones; in
+    a venv their owner can change them. The collections' symbolic links, 65
+    with the current build, are regular files there.
 
 ansible-core is not modified. The commands start through
 `app/fsbpyr_ansible/__init__.py`, which adds the directory of the packed
@@ -1170,7 +1187,8 @@ packaging and PyYAML, from PyPI at the first run. The tests run on the Python of
 write their result to `build/pytest/junit.xml`. `make check` runs `make lint`,
 `make pytest`, `make smoke` and `make reproducible`, in that order: the gate
 before a commit. `make containers`, after `make images` once, and
-`make scale` run apart from it. `make release` runs `make check` and
+`make scale` run apart from it, and no make target runs
+[The VM test](#the-vm-test). `make release` runs `make check` and
 `make containers` on the tagged commit; see [Releasing](#releasing).
 
 There is one smoke check per collection that `collections.yml` lists, so their
@@ -1286,14 +1304,16 @@ checks, which all passed, in 55 s with the build. They cover:
   collection it runs, runs no plugin.
 
 Not tested with the current build: hosts over SSH other than the container's
-own of [The container suite](#the-container-suite), become other than the
+own of [The container suite](#the-container-suite) and the two VMs of
+[The VM test](#the-vm-test), become other than the
 cases there and in [The cache](#the-cache) and
 [Many copies at once](#many-copies-at-once), become methods other than sudo,
-a comparison of output with a venv other than the one for the locale below,
+a comparison of output with a venv other than the one for the locale below
+and that of the VM test,
 machines and distributions other than those named here, `ansible-console`
 beyond `--version` and one `ping`, the plugins of the collections other than
-those named above, a Python library beyond its one call, and community.docker
-against a Docker daemon.
+those named above and those in `tests/vm`, a Python library beyond its one
+call, and community.docker against a Docker daemon.
 
 By hand, not by a make target, with the current build: the plays and the
 Debian 13 containers of [Many copies at once](#many-copies-at-once), of which
@@ -1433,6 +1453,78 @@ took 43 s and 45 s with the build. The peak was 3,391,343 kB and
 1.13 times as much, and in the second run the machine's available memory
 fell by up to 6.9 GiB during the job.
 
+### The VM test
+
+`tests/vm/run.sh` runs Ansible as in production: one playbook makes two VMs
+with qemu, Debian 13 and Rocky 10, and works on both at the same time over
+SSH; then 150 of its modules run at the same moment on the controller. No
+make target runs it. The kind `venv` is there to compare with:
+
+```sh
+tests/vm/run.sh dist   # with dist/fsbpyr-ansible
+tests/vm/run.sh venv   # with a venv of the same lock and collections
+```
+
+Both need `make build` before, KVM, qemu, cloud-localds, ssh, the network
+and 14 GB of free memory, 8 for the VMs and 6 for the modules, which the
+script does not check; `venv` also needs uv. The VMs take the ports 22220
+and 22221 for SSH and 28080 and 28081 for HTTP on 127.0.0.1; `VM_SSH_PORT`
+and `VM_HTTP_PORT` set the first of each pair. A run does and checks this:
+
+- Over SSH with pipelining, and with become through sudo, it installs Apache
+  with a static page, which the controller must get back unchanged, and
+  MariaDB, PHP and WordPress. The controller writes an article through
+  WordPress's REST interface, which an anonymous visitor must not see as a
+  draft, and must see once published, on its page and on the front page.
+- On 150 hosts with the local connection and the variable of
+  [Localhost in an inventory](#localhost-in-an-inventory), with 150 forks,
+  each module leaves a file and waits up to 120 s for the files of all, so
+  that the task passes only when all 150 run at once. Then each host gets
+  the article of one of the two VMs, which take turns.
+- SELinux on Rocky must still be enforcing, and no module file may be left
+  on a VM. Then the VMs are powered off and their disks deleted.
+
+A run writes only below `build/vm`, apart from uv's own cache with `venv`,
+and uses nothing of `~/.ssh`. Its logs, at Ansible's highest verbosity, are
+`ansible.log`, `stdout.log` and `stderr.log` in `build/vm/dist` or
+`build/vm/venv`, or in `build/vm/NAME` with a NAME as second argument, and
+those of the VMs are in `evidence/` there. A new run empties that directory.
+The script exits with the status of the playbook; when it stops before it,
+with 2 for what it checks itself, else with the status of the command that
+failed. After a failure the VMs that still run are not stopped: the script
+prints how to log in to each and how to stop it, and refuses a new run in the
+same directory while one of them runs. `ANSIBLE_PIPELINING=0` in its environment
+turns pipelining off. On more than 33 CPUs the default limit of copies is
+above 150, and a run does not show that the command sets a higher one.
+
+With the current build on Debian 13 and 24 CPUs, ten runs, one after
+another, ended with status 0 and no failed task or unreachable host. With
+pipelining the executable took 142 and 148 s and the venv 142 and 141 s;
+without it, 178 s and 267 s; with pipelining and Ansible's normal logging,
+from a changed copy of the script, 162 and 229 s against 141 and 146 s. In
+the two longest runs, one of each kind, Rocky's package manager took 108 and
+114 s before it began to install Apache, in the others 12 to 33 s.
+
+At the highest verbosity, the 577 task results of a run had the same status
+with both kinds, and their values differed only in what also differs between
+two runs of one kind, such as times, keys and the order of systemd's lists.
+With normal logging, `ansible.log` and `stdout.log` had the same lines but
+for numbers, the name of the run and the order of some; only the venv's
+`stderr.log` had cryptography's DSA warning. With pipelining no module file
+was copied to a VM. A count every 0.1 s found 150 copies of the executable
+at once, where the default limit is 112. By hand and without the VMs, the
+task in which they wait for each other passed on all 150 hosts without
+`FSBPYR_MAX_INSTANCES`; with `FSBPYR_MAX_INSTANCES=112` set by the caller 39
+modules were refused with status 70 and the other 111 waited in vain.
+Rocky's audit log had no denial. The machine's available memory fell by 5.3
+to 13.5 GiB during a run, with other programs running.
+
+Not tested: hosts on a real network, as the VMs are at 127.0.0.1 behind
+qemu's user networking; other distributions as managed hosts than these two
+and the Debian 12 of [The container suite](#the-container-suite); a VM that
+becomes unreachable during a run; two runs at once; and a machine with more
+than 33 CPUs.
+
 ## Linting
 
 `make lint` checks the repository's own files. Astral's ruff lints the Python
@@ -1441,7 +1533,8 @@ checks their types, and shellcheck checks the shell scripts of `tests/`
 together with the files they source (`shellcheck -x tests/*.sh
 tests/containers/*.sh tests/stubs/*`), so `tests/smoke.sh` with
 `tests/lib.sh`, the scripts of the container suite and of the scale job, and
-the stand-ins of `tests/stubs/`. The Makefile pins
+the stand-ins of `tests/stubs/`. `tests/vm/run.sh` is not among them; run on
+it by hand, the same shellcheck found nothing. The Makefile pins
 each tool in `RUFF_VERSION`, `TY_VERSION` and `SHELLCHECK_PY_VERSION` (the
 PyPI package shellcheck-py, which ships shellcheck) and runs it with `uvx`:
 uv fetches each version from PyPI at its first use, and nothing has to be
