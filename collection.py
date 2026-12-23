@@ -10,7 +10,7 @@
 collections in collections.sha256, the Python libraries of their requirements.txt in
 app/pyproject.toml, app/uv.lock and CHANGELOG.md. It shows the changes and asks before it writes,
 then builds and runs "make smoke". It never commits. See "Adding, updating and removing a
-collection" in README.md.
+collection" in docs/collections.md.
 
     ./collection.py add    NAMESPACE.COLLECTION [--version X.Y.Z] [--dry-run]
     ./collection.py update NAMESPACE.COLLECTION [--version X.Y.Z] [--dry-run]
@@ -494,7 +494,7 @@ def finish() -> None:
 
 
 def main() -> None:
-    """The steps of "Adding, updating and removing a collection" in README.md."""
+    """The steps of "Adding, updating and removing a collection" in docs/collections.md."""
     os.chdir(ROOT)
     request = parse_arguments()
     old = {path: read_text(path) for path in FILES}

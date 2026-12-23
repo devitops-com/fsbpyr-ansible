@@ -1,7 +1,7 @@
 """The text of the files that collection.py edits: collections.yml, collections.sha256,
 app/pyproject.toml, app/uv.lock and CHANGELOG.md, read and written anew. Nothing here reads a file,
 starts a process or uses the network, so that every case can be tested without them. See "Adding,
-updating and removing a collection" in README.md.
+updating and removing a collection" in docs/collections.md.
 """
 
 import difflib

@@ -1,6 +1,6 @@
 """Checks that the work tree is the release that its tag names, runs the gates on it and writes the
 notes and the list of the release to build/release. It changes no tracked file, makes no commit
-and no tag, and pushes and publishes nothing. See "Releasing" in README.md.
+and no tag, and pushes and publishes nothing. See "Releasing" in docs/maintenance.md.
 
     make release
 """
@@ -42,10 +42,10 @@ cd fsbpyr-ansible
 make build
 ```
 
-The build needs fsbpyr, uv, make, coreutils and git; see README.md. The attached \
-`fsbpyr-ansible-{version}-pins.txt` lists what a build from this tag packs, as the build that \
-was tested for this release reports it. `dist/fsbpyr-ansible-version` prints the same list for \
-your build.
+The build needs fsbpyr, uv, a CPython of the version in `app/.python-version` that uv finds, \
+make, coreutils and git; see README.md. The attached `fsbpyr-ansible-{version}-pins.txt` lists \
+what a build from this tag packs, as the build that was tested for this release reports it. \
+`dist/fsbpyr-ansible-version` prints the same list for your build.
 
 ## Changes
 
@@ -162,7 +162,7 @@ def report() -> bytes:
 
 
 def main() -> None:
-    """The steps of "make release" in "Releasing" in README.md."""
+    """The steps of "make release" in "Releasing" in docs/maintenance.md."""
     os.chdir(ROOT)
     # git reads the repository of ROOT, not one that the caller's GIT_DIR and the like name, as
     # in a git hook, and the gates do not see them either

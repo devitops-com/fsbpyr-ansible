@@ -6,10 +6,12 @@
 # dist is dist/fsbpyr-ansible, venv the same ansible-core and libraries in a venv, with a copy of the
 # same collections, to compare the logs with. ANSIBLE_PIPELINING=0 turns pipelining off, which is
 # Ansible's default. All that a run writes is in build/vm/NAME, by default build/vm/dist or
-# build/vm/venv, which a new run empties. After a failure both VMs keep running. Runs with different
-# NAMEs can run at the same time when VM_SSH_PORT and VM_HTTP_PORT, the ports on 127.0.0.1 that lead
-# to the first VM, differ by two or more: the second VM has the next ones. It needs KVM, qemu,
-# cloud-localds, uv, the network, and 14 GB of free memory: 8 for the VMs, 6 for the 150 modules.
+# build/vm/venv, which a new run empties. After a failure the VMs that still run are not stopped: the
+# end of the output says how to log in to each and how to stop it. Runs with different NAMEs can run
+# at the same time when VM_SSH_PORT and VM_HTTP_PORT, the ports on 127.0.0.1 that lead to the first
+# VM, differ by two or more: the second VM has the next ones. It needs "make build" before, KVM,
+# qemu, cloud-localds, ssh, the network, and 14 GB of free memory: 8 for the VMs, 6 for the 150
+# modules. venv needs uv too.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)

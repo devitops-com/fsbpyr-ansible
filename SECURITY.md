@@ -5,7 +5,7 @@
 This repository publishes its own files and no executable. A release is the
 repository at an annotated tag, its section of `CHANGELOG.md` and one
 attached list of what a build from the tag packs; see
-[Releasing](README.md#releasing). The repository holds none of the
+[Releasing](docs/maintenance.md#releasing). The repository holds none of the
 third-party software of the executable: `make build` fetches ansible-core
 and the other Python distributions of `app/uv.lock` from PyPI and the
 collections of `collections.yml` from Ansible Galaxy, and fsbpyr adds
@@ -46,10 +46,10 @@ built file.
 - A fix in a distribution or a collection that the repository pins reaches
   an executable when a release here moves the pin, with no promise of when,
   or when you move the pin in a clone; see
-  [Keeping it current](README.md#keeping-it-current). Build the new tag
-  (see [Building a release](README.md#building-a-release)) or the clone,
-  and rename the new file over the old one (see
-  [Upgrading](README.md#upgrading)).
+  [Keeping it current](docs/maintenance.md#keeping-it-current). Build the new
+  tag (see [Building a release](docs/building.md#building-a-release)) or the
+  clone, and rename the new file over the old one (see
+  [Upgrading](docs/operation.md#upgrading)).
 - A fix in the runtime comes in a release of fsbpyr. fsbpyr's SECURITY.md,
   under "Fixes to the runtime", says that it reaches an executable only when
   that is rebuilt with the fixed fsbpyr. Here that is `make build` at the
@@ -60,13 +60,15 @@ built file.
 ## Checking for yourself
 
 `fsbpyr-ansible-version` prints what a file holds, without the repository;
-see [What an executable says about itself](README.md#what-an-executable-says-about-itself).
+see
+[What an executable says about itself](docs/contents.md#what-an-executable-says-about-itself).
 `make audit` asks PyPI for the known vulnerabilities of every distribution
 that `app/uv.lock` pins, with the pip-audit that the Makefile pins. It does
 not see the collections, the runtime, or code that a distribution carries
 inside it unless an advisory names the distribution: the cryptography wheel
 carries an OpenSSL of its own, 4.1.1 in the current build, beside the
-runtime's 3.5.10.
+runtime's 3.5.10. [Testing](docs/testing.md) says which build "the current
+build" is.
 
 ## What the build verifies
 
@@ -79,7 +81,7 @@ runtime's 3.5.10.
 - The collections: each fetch is compared with `collections.sha256` before
   anything of it enters the app, and `ansible-galaxy` checks each file of a
   collection against its `FILES.json`; see
-  [The content of the collections](README.md#the-content-of-the-collections).
+  [The content of the collections](docs/collections.md#the-content-of-the-collections).
 
 Not verified: fsbpyr and uv, which the build takes from PATH, or fsbpyr
 from `FSBPYR=`, and whose versions it only records; ruff, ty, shellcheck,
@@ -93,4 +95,4 @@ day it was recorded.
 
 The executable runs a Python file that it is given, or a program on its
 standard input, for whoever may start it; see the
-[security note](README.md#security-note) before a sudo rule names it.
+[security note](docs/operation.md#security-note) before a sudo rule names it.

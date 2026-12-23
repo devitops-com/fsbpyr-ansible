@@ -37,7 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - cryptography's `DSA is deprecated` warning, which ansible-core triggers at
   every command start, is not shown. Other warnings are.
 - `make build` writes the executable and one link per command to `dist/`. It
-  needs fsbpyr 0.35.0 or later, uv, make and coreutils, and git in a clone.
+  needs fsbpyr 0.35.0 or later, uv, a CPython 3.14 that uv finds, as the build
+  downloads none, make and coreutils, and git in a clone.
 - `app/.python-version` chooses the CPython minor version, 3.14, of the
   executable and of the venv in which the build runs `ansible-galaxy`.
 - The collections ansible.posix 2.2.2, community.crypto 3.7.0,
@@ -69,9 +70,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ansible-core and the libraries added by hand.
 - `make smoke` builds the executable and runs the checks of `tests/smoke.sh`
   on localhost, one of them for each collection that `collections.yml` lists.
-  It prints one line per check and last `N of M checks passed`, writes the
-  result to `build/smoke/junit.xml` too, and exits with status 0 when no
-  check failed, 1 when one did and 2 when it stopped before the first.
+  It prints one line per check and last `N of M checks passed`, and writes
+  the result to `build/smoke/junit.xml` too. `tests/smoke.sh` exits with
+  status 0 when no check failed, 1 when one did and 2 when it stopped before
+  the first; `make smoke` exits with status 2 for any failure.
 - The smoke checks run without the caller's variables named `ANSIBLE_*`,
   `FSBPYR_*`, `GIT_*`, `DOCKER_*`, `XDG_*` and `LC_*`, and `LANG`,
   `LANGUAGE`, `NO_COLOR` and `FORCE_COLOR`, each of which changes what they
@@ -88,20 +90,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   needs bash 4.4, coreutils, grep and sed, and git for two checks, which are
   skipped without it, and runs on a repository mounted read-only.
 - `make lint` checks the Python files with ruff and ty and the shell scripts
-  of `tests/` with shellcheck, together with the files they source, at the
-  versions the Makefile pins. uvx fetches them from PyPI at their first use.
+  of `tests/`, `tests/containers/` and `tests/stubs/`, but not
+  `tests/vm/run.sh`, with shellcheck, together with the files they source, at
+  the versions the Makefile pins. uvx fetches them from PyPI at their first
+  use.
 - `make pytest` runs the tests of `tests/lib.sh`, `tests/expected.py`,
   `collection_text.py`, `collection.py`, `app/fsbpyr_ansible/version.py`,
   `release.py` and the fetch of the collections and the record of a build
   in the Makefile with pytest, at the version the Makefile pins, and
-  `tests/test_docs.py`, which checks that `README.md` and `CHANGELOG.md`
-  state the versions that `app/uv.lock` and `collections.yml` pin, and that
-  the install loop of `README.md` links every command.
+  `tests/test_docs.py`, which checks that `README.md` and the documents of
+  `docs/` state no other version than the one that `app/uv.lock` or
+  `collections.yml` pins, that `README.md` states that of ansible-core, that
+  `CHANGELOG.md` states those of ansible-core and the collections, and that
+  the install loop stands once in `README.md` and `docs/` together and links
+  every command.
   `make check` runs `make lint`, `make pytest`, `make smoke` and
   `make reproducible`.
 - The executable also runs a Python file or a program on a pipe given to it,
-  for whoever may start it. See the security note in the README before you
-  write a sudo rule for it.
+  for whoever may start it. See the security note in `docs/operation.md`
+  before you write a sudo rule for it.
 - The collection ansible.utils 6.1.1, packed into the executable, with the
   Python libraries jsonschema, textfsm, ttp, xmltodict and netaddr from its
   `requirements.txt`. ttp is unpacked into the cache at its first import,
@@ -184,12 +191,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `SECURITY.md` says how to report a vulnerability privately, that only the
   latest release is supported, how a fix reaches an executable that each
   user builds, and what the build verifies and what it does not.
-- The README says what a release is: the annotated tag `vX.Y.Z`, its
-  section here and one attached list of what a build from the tag packs;
+- `README.md` is the brief of the project, the quick start and the list of
+  the documents in `docs/`: `building.md`, `usage.md`, `operation.md`,
+  `contents.md`, `collections.md`, `testing.md` and `maintenance.md`.
+- `docs/maintenance.md` says what a release is: the annotated tag `vX.Y.Z`,
+  its section here and one attached list of what a build from the tag packs;
   no executable is published. It gives the steps of a release and what its
-  version numbers promise, how to build a release and compare the build
-  with its list, and how the pins are kept current.
-- The README has notes on the cache of a service, a cron job or a
+  version numbers promise, and how the pins are kept current.
+  `docs/building.md` says how to build a release and compare the build with
+  its list.
+- `docs/operation.md` has notes on the cache of a service, a cron job or a
   container, on upgrading an executable by renaming a new file over it, on
   the cache trees of earlier builds, and on what is not supported: Windows
   hosts, programs that import the `ansible` package, musl, glibc below 2.34
